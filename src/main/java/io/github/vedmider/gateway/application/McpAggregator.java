@@ -199,7 +199,7 @@ public class McpAggregator {
                 ObjectNode hit = hits.addObject();
                 hit.put("source", h.path("source").asText());
                 hit.put("score", Math.round(h.path("score").asDouble() * 100.0) / 100.0);
-                hit.put("text", snippet(h.path("text").asText(), maxChars));
+                hit.put("text", snippet(h.path("text").asText(), maxChars, query));
             }
             out.put("staleness", "staleness_unverified");
         } catch (UpstreamUnavailable | java.io.IOException unavailable) {
@@ -210,13 +210,30 @@ public class McpAggregator {
         return mcpResult(out);
     }
 
-    /** Cuts at a word boundary and ends with an ellipsis; maxChars <= 0 returns the whole text. */
-    static String snippet(String text, int maxChars) {
+    /** Window of maxChars around the first query term hit (word-aligned, ellipsis on cut sides); <= 0 = whole text. */
+    static String snippet(String text, int maxChars, String query) {
         if (maxChars <= 0 || text.length() <= maxChars) {
             return text;
         }
-        int cut = text.lastIndexOf(' ', maxChars);
-        return text.substring(0, cut > maxChars / 2 ? cut : maxChars).stripTrailing() + "\u2026";
+        String lower = text.toLowerCase(java.util.Locale.ROOT);
+        int anchor = -1;
+        for (String term : query.toLowerCase(java.util.Locale.ROOT).split("[^\\p{L}\\p{N}_]+")) {
+            int i = term.length() < 3 ? -1 : lower.indexOf(term);
+            if (i >= 0 && (anchor < 0 || i < anchor)) {
+                anchor = i;
+            }
+        }
+        int start = anchor < 0 ? 0 : Math.max(0, Math.min(anchor - maxChars / 4, text.length() - maxChars));
+        int end = Math.min(text.length(), start + maxChars);
+        if (start > 0) {
+            int sp = text.indexOf(' ', start);
+            start = sp > 0 && sp < anchor ? sp + 1 : start;
+        }
+        if (end < text.length()) {
+            int sp = text.lastIndexOf(' ', end);
+            end = sp > start + maxChars / 2 ? sp : end;
+        }
+        return (start > 0 ? "\u2026" : "") + text.substring(start, end).strip() + (end < text.length() ? "\u2026" : "");
     }
 
     private ObjectNode mcpResult(JsonNode payload) {

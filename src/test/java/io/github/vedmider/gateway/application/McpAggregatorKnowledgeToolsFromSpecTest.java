@@ -112,6 +112,18 @@ class McpAggregatorKnowledgeToolsFromSpecTest {
     }
 
     @Test
+    void theSnippetIsCenteredOnTheFirstQueryTermNotTheChunkHead() throws Exception {
+        String text = "filler ".repeat(200) + "the zorblax retry budget is three attempts " + "tail ".repeat(200);
+        apiResponse.set("[{\"source\":\"a.md\",\"score\":1.5,\"text\":\"" + text + "\"}]");
+
+        String hit = payload(call("search_knowledge", "{\"query\":\"zorblax retry\"}")).path("hits").get(0)
+                .path("text").asText();
+
+        assertThat(hit).contains("zorblax retry budget").hasSizeLessThanOrEqualTo(402)
+                .startsWith("\u2026").endsWith("\u2026");
+    }
+
+    @Test
     void getProjectContextQueriesWithTheProjectNameAndDefaultsTopKToFive() throws Exception {
         JsonNode r = call("get_project_context", "{\"project\":\"dylext\"}");
 
