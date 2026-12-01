@@ -40,7 +40,7 @@
 Each numbered step is ONE delivery, driven by a **spec written before any code** and tests **derived from that spec, not from the implementation**. Order per step:
 
 1. **Ground** with Dylext/Sestacon before touching anything.
-2. **Write the step SPEC first** (`docs/specs/S<id>-<name>.md`) — the behavior contract, independent of how it will be coded:
+2. **Write the step SPEC first** (in the repo that owns the behavior: `dylext/specs/S<id>-<name>.md` for engine/core/orchestrator steps, `dylext-gateway/specs/…` for gateway/routing steps) — the behavior contract, independent of how it will be coded:
    - *Purpose* — the single capability this step adds.
    - *Inputs* — required/optional, validation rules, and what is rejected.
    - *Outputs* — exact shape (envelope fields, types) and success values.
@@ -64,31 +64,37 @@ A step is "done" only when its spec's *Acceptance* holds, its spec-based tests p
 
 ## 4. Step-by-step
 
-> Every step below **starts with its spec** (`docs/specs/S<id>-*.md`) and **spec-derived failing tests** before any implementation (§3). The step list names the capability; the spec names the behavior; the spec-tests guard it.
+> Every **code-behavior** step below starts with its spec (in the owning repo's `specs/`) and spec-derived failing tests before any implementation (§3). **Measurement/benchmark steps (Phase T0) are the exception** — they have no behavior spec; their acceptance is the §10 benchmark methodology and the stated gate. The step list names the capability; the spec names the behavior; the spec-tests guard it.
 
 ### Phase T0 — Prove the thesis (gate; no app code changes)
-- **S0.0** Spec & test scaffolding: create `docs/specs/` + the spec template (§3 fields), and the spec-test conventions (where spec-based unit/IT/e2e tests live, naming `…FromSpec…`). *Done:* template + one worked example spec+test compile and run.
-- **S0.1** Benchmark harness skeleton: task list (8–10 real tasks), token + `Grep/Glob/Read` capture, result schema. *Done:* harness runs an empty arm.
+- **S0.0** Spec & test scaffolding: create `specs/` in **both** repos (`dylext/specs`, `dylext-gateway/specs`) + the spec template (§3 fields), and the spec-test conventions (where spec-based unit/IT/e2e tests live, naming `…FromSpec…`). *Done:* template + one worked example spec+test compile and run.
+- **S0.1** Benchmark harness: **extend the existing eval infra** (`e2e/dev_activity.py` + `e2e/run.sh`, Sestacon's probe/eval) — do not build greenfield. Add the task list (8–10 real tasks), token + `Grep/Glob/Read` capture, result schema. *Done:* harness runs an empty arm.
 - **S0.2** Stock arm: run tasks with the plain agent, capture metrics. *Done:* stock numbers recorded.
 - **S0.3** Dylext arm: same tasks using existing `search_symbols`+`impact_of`+`get_digest`. *Done:* dylext numbers recorded.
 - **S0.4** Scoring: ≥5 runs/arm, paired CI95, sufficiency + completion. *Gate:* ≥20% tokens AND ≥30% fewer discovery calls → proceed; else fix ADR-03 ranking first.
+- **S0.5** Graph-correctness golden set (prereq for trusting the workflows): a labeled fixture corpus with hand-verified symbols/callers/impact per language (§28). *Done:* `impact_of`/`search_symbols` scored for precision/recall against ground truth; baseline recorded. *Why first:* every T1 workflow spec-test composes these engine results — they must be known-correct before workflows are built on them.
 
 ### Phase T1 — Target contract over the current index (M1A)
+> Ordering note (PR-04): S1.6–S1.9 ship the workflow tools in **raw, pre-ranking shape** — their acceptance is output *shape* only. The sufficiency (§10.5) and budget/overhead (§16.A) gates apply after S1.10–S1.12 land ranking and budgeting; do not gate the raw workflow steps on sufficiency.
+- **S1.0** Request context + `workspace_path → repo_id` resolution at the gateway edge (current code has `RepoResolver`/`repoId` for repo *names* but no workspace resolution). Standard request context (`workspace_path`, `revision`, `token_budget`, `timeout_ms`). *Done:* a workspace path resolves to a logical `repo_id`; invalid path → `INVALID_SCOPE`.
 - **S1.1** Unified envelope DTO (`analysis_id`, `repo_revision`=epoch, `status`, `limitations[]`, `omitted[]`, `tokens_used/budget`); wrap ONE existing read’s output, no behavior change. *Done:* one tool returns the envelope; schema test green.
+- **S1.1b** Canonical error model (§16.C): `INVALID_SCOPE`/`INDEX_NOT_READY`/`ANALYSIS_EXPIRED`/`BUDGET_EXCEEDED`/`INTERNAL_ERROR` as one shared type all tools emit. *Done:* each code is produced by its trigger condition in a test (so S1.3/S1.11 reuse it, not reinvent).
 - **S1.2** `AnalysisResult` + `Evidence` store (tables/port) + `analysis_id` generation + TTL/ring; evidence rows **self-contained** (AF-11). *Done:* persist+load round-trips in a test.
 - **S1.3** `get_evidence` tool: load by `analysis_id`+`evidence_ids[]`; partial-existence + over-`max_tokens` semantics (§22.D). *Done:* `dx get_evidence` returns persisted items; partial/over-budget tests green.
 - **S1.4** `symbol_uri` compat shim: derive `repo://…` from current ids; expose in envelope/evidence (additive). *Done:* every evidence item carries a stable `symbol_uri`.
 - **S1.5** `AnalysisOrchestrator` skeleton coordinating ONE workflow (parallel fan-out + limitation collection). *Done:* orchestrator unit test with a mocked engine.
-- **S1.6** `prepare_implementation_context` via orchestrator (resolve symbols + `impact_of` + rules-stub + Sestacon), returns envelope+evidence. *Done:* `dx prepare_implementation_context` on dylext returns real context.
-- **S1.7** `analyze_impact` workflow (compose `impact_of` + certainty labels + `analysis_id`). *Done:* live call returns ranked impacted set with `omitted`.
+- **S1.6** `prepare_implementation_context` via orchestrator (resolve symbols + `impact_of` + rules-stub + Sestacon), returns envelope+evidence. *Done:* `dx prepare_implementation_context` on dylext returns real context (**shape only**; ranking/budget come in S1.10–S1.12).
+- **S1.7** `analyze_impact` workflow (compose `impact_of` + certainty labels + `analysis_id`). *Done:* live call returns the impacted set (**raw order**) with `omitted`; ranking/budget in S1.10–S1.12.
 - **S1.8** `explain_symbol` workflow (signature + relationships + linked docs). *Done:* live call on a known symbol.
 - **S1.9** Knowledge tools via gateway routing: `get_project_context`, `search_knowledge`, `get_document` → Sestacon. *Done:* live calls return seeded knowledge.
 - **S1.10** `ContextBuilder` ranking — add signals incrementally (structural distance → confidence → test-gap → token cost), ADR-03. *Done:* ranking unit tests per signal.
 - **S1.11** Token budget trimming + `omitted` reporting + envelope token accounting + ≤20% overhead ceiling (§16.A). *Done:* over-ceiling emits `metadata_heavy`; budget test green.
 - **S1.12** §10.5 sufficiency + overhead metrics wired to `LedgerService`. *Done:* metrics emitted per analysis.
-- **S1.13** Gateway: expose workflow tools as the agent surface; engine tools internal. *Done:* `initialize` advertises the workflow tools.
+- **S1.13** Gateway: expose workflow tools as the agent surface; engine tools remain callable (kept for internal/test use — **do not remove them**, the e2e harness `e2e/dev_activity.py` consumes `impact_of`/`search_symbols`/`get_digest` directly). *Done:* `initialize` advertises the workflow tools; engine tools still answer.
 - **S1.14** Invariant verification on the new surface: INV-05 (freshness on every workflow read), INV-06 (cache bust), INV-07 (degraded honesty); plus §23 git-hook/JGit check. *Done:* cache-on regression tests green.
 - **S1.15** Run §10 M1A acceptance benchmark. *Gate:* warm p95 <300 ms, ≥30% tokens/≥40% calls, sufficiency ≥80%, overhead ≤20%, 100% contract compliance.
+- **S1.16** Ship the agent routing policy (§26 / ADR-10) + soft self-audit (§26.E) into `AGENTS.md` / steering so agents actually route to the new workflow tools. *Done:* policy names the workflow tools; a routing smoke check shows an agent choosing `analyze_impact` over grep for a blast-radius question.
+- **S1.17** Harness migration: migrate `e2e/dev_activity.py` + the tester to the workflow tools (keeping engine-tool cases as internal regression). *Done:* e2e green on both surfaces; only after this may any engine tool be considered for deprecation (not in M1A).
 
 ### Phase T2 — Snapshot model + identity canonicalization (M1B)
 - **S2.1** `Snapshot` entity + status lifecycle (building/ready/failed) + `SnapshotStore` port, shadow-written (readers unchanged). *Done:* snapshots created on index, not yet read.
@@ -96,7 +102,7 @@ A step is "done" only when its spec's *Acceptance* holds, its spec-based tests p
 - **S2.3** File rows snapshot-scoped (migration + backfill). *Done:* files resolve by `snapshot_id`.
 - **S2.4** Symbol rows snapshot-scoped & immutable. *Done:* reader sees single-snapshot symbols.
 - **S2.5** Relationship rows snapshot-scoped. *Done:* edges resolve by `snapshot_id`.
-- **S2.6** Reader isolation: workflows read the latest `ready` snapshot; map `epoch → snapshot_id`. *Done:* freshness tests pass against snapshots.
+- **S2.6** Reader isolation: workflows read the latest `ready` snapshot; map `epoch → snapshot_id`. **Cut over behind a feature flag with a dual-read parity check** (snapshot-read vs. current epoch-read must agree on a sample) before flipping the default; keep epoch-read as rollback until parity holds. *Done:* freshness tests pass against snapshots; parity check green; flag flipped.
 - **S2.7** Promote `symbol_uri` + `provider_mappings` to first-class (retire the shim). *Done:* canonical ids everywhere; shim removed.
 - **S2.8** 4-dimension relationship schema + derive 3-value projection (AF-02/AO-07). *Done:* projection test green.
 - **S2.9** Dirty-overlay snapshot + incremental reuse (content-hash). *Done:* uncommitted edit reflected without full reindex.
