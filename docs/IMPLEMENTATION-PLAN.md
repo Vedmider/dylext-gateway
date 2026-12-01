@@ -1,7 +1,7 @@
 # Dylext + Sestacon — Step-by-Step Transformation Plan (Current → Target)
 
 **Companion to:** `docs/Dylext_Sestacon_Architecture_Reference.md` (target).
-**Nature:** a **transformation** plan delivered in **small chunks**. A working Dylext + Sestacon + gateway already exists; this document maps current → target and breaks the migration into the smallest safe, independently-shippable steps. **One step = one delivery** (narrow blast radius, test-first, verified before the next).
+**Nature:** a **transformation** plan delivered in **small, spec-first chunks**. A working Dylext + Sestacon + gateway already exists; this document maps current → target and breaks the migration into the smallest safe, independently-shippable steps. **One step = one delivery**: spec written first, tests derived from the spec (not the code), then the smallest implementation — narrow blast radius, early gap/bug detection, verified before the next step.
 
 ---
 
@@ -35,24 +35,39 @@
 
 ---
 
-## 3. How every step is delivered (chunk discipline)
+## 3. How every step is delivered (spec-first, chunk discipline)
 
-Each numbered step below is ONE delivery. For each:
-1. **Ground** with Dylext/Sestacon before editing.
-2. **Test-first** — write the failing test, watch it fail.
-3. **Smallest change** — touch one component/behavior; additive before destructive; keep old paths working until the step that removes them.
-4. **Rebuild + restart** — `mvn -B -q -DskipTests package` → `dylext.sh restart`.
-5. **Run & use** — exercise via `dx <tool>`/gateway REST; confirm against ground truth.
-6. **Verify** — module build + the step's test + relevant e2e/probe; green = done.
-7. **Commit** one chunk (local), then move to the next step. Do not batch steps.
+Each numbered step is ONE delivery, driven by a **spec written before any code** and tests **derived from that spec, not from the implementation**. Order per step:
 
-A step is "done" only when its gate passes **and** the build/e2e is green. If a step grows beyond a small diff, split it.
+1. **Ground** with Dylext/Sestacon before touching anything.
+2. **Write the step SPEC first** (`docs/specs/S<id>-<name>.md`) — the behavior contract, independent of how it will be coded:
+   - *Purpose* — the single capability this step adds.
+   - *Inputs* — required/optional, validation rules, and what is rejected.
+   - *Outputs* — exact shape (envelope fields, types) and success values.
+   - *Invariants* — what must always hold (e.g. INV-05 freshness, ≤20% envelope overhead, `symbol_uri` present on every evidence item).
+   - *Edge cases* — empty/missing/oversized/partial/concurrent inputs.
+   - *Error cases* — which error code/limitation for which condition.
+   - *Acceptance* — the observable conditions that mean "correct."
+3. **Author spec-based tests** from that document, BEFORE implementing, as black-box behavior tests. **Hard rule: tests encode the SPEC, never the implementation.** Do not read the code-to-be and mirror it; assert the intended inputs→outputs, invariants, edge and error cases. Watch them fail (red).
+   - *Why:* tests written from the implementation just re-state the code (and its bugs) and pass trivially. Tests written from the spec fail wherever the implementation diverges from intent — so gaps and bugs are found **early**, at the step that introduces them, not months later.
+4. **Smallest implementation** that satisfies the spec — one component/behavior; additive before destructive; keep old paths until the step that removes them.
+5. **Rebuild + restart** — `mvn -B -q -DskipTests package` → `dylext.sh restart`.
+6. **Run & use** — exercise the real tool via `dx <tool>`/gateway REST; confirm against ground truth.
+7. **Verify & reconcile** — spec-based tests green + module build + relevant e2e/probe. If a spec-based test fails, the implementation (or the spec) is wrong — fix the one that is, and record if the spec itself had a gap (that discovery is the point).
+8. **Commit one chunk** — spec + spec-tests + implementation together, locally. Do not start the next step until this one is green.
+
+A step is "done" only when its spec's *Acceptance* holds, its spec-based tests pass, and the build/e2e is green. If a step grows beyond a small diff, split it — and split its spec too.
+
+> **Coverage-first principle:** no step's implementation begins before its spec and spec-derived failing tests exist. Test coverage is written ahead of the change, from intended behavior, so coverage measures the spec — not the accident of what got coded.
 
 ---
 
 ## 4. Step-by-step
 
+> Every step below **starts with its spec** (`docs/specs/S<id>-*.md`) and **spec-derived failing tests** before any implementation (§3). The step list names the capability; the spec names the behavior; the spec-tests guard it.
+
 ### Phase T0 — Prove the thesis (gate; no app code changes)
+- **S0.0** Spec & test scaffolding: create `docs/specs/` + the spec template (§3 fields), and the spec-test conventions (where spec-based unit/IT/e2e tests live, naming `…FromSpec…`). *Done:* template + one worked example spec+test compile and run.
 - **S0.1** Benchmark harness skeleton: task list (8–10 real tasks), token + `Grep/Glob/Read` capture, result schema. *Done:* harness runs an empty arm.
 - **S0.2** Stock arm: run tasks with the plain agent, capture metrics. *Done:* stock numbers recorded.
 - **S0.3** Dylext arm: same tasks using existing `search_symbols`+`impact_of`+`get_digest`. *Done:* dylext numbers recorded.
