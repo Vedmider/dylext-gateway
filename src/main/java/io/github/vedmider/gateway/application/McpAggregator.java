@@ -37,6 +37,7 @@ public class McpAggregator {
             "explain_symbol", "get_evidence", "analysis_metrics");
     static final List<String> KNOWLEDGE_TOOLS = List.of("search_knowledge", "get_project_context", "get_document");
     private static final int PROJECT_CONTEXT_TOP_K = 5;
+    private static final int DEFAULT_SNIPPET_CHARS = 400;
 
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http;
@@ -180,6 +181,7 @@ public class McpAggregator {
         if (!project && args.hasNonNull("sourceSystem")) {
             body.putObject("metadata").put("sourceSystem", args.get("sourceSystem").asText());
         }
+        int maxChars = args.has("maxChars") ? args.get("maxChars").asInt(DEFAULT_SNIPPET_CHARS) : DEFAULT_SNIPPET_CHARS;
         ObjectNode out = json.createObjectNode();
         if (project) {
             out.put("project", args.get("project").asText());
@@ -197,7 +199,7 @@ public class McpAggregator {
                 ObjectNode hit = hits.addObject();
                 hit.put("source", h.path("source").asText());
                 hit.put("score", Math.round(h.path("score").asDouble() * 100.0) / 100.0);
-                hit.put("text", h.path("text").asText());
+                hit.put("text", snippet(h.path("text").asText(), maxChars));
             }
             out.put("staleness", "staleness_unverified");
         } catch (UpstreamUnavailable | java.io.IOException unavailable) {
@@ -206,6 +208,15 @@ public class McpAggregator {
             out.put("staleness", "staleness_unverified");
         }
         return mcpResult(out);
+    }
+
+    /** Cuts at a word boundary and ends with an ellipsis; maxChars <= 0 returns the whole text. */
+    static String snippet(String text, int maxChars) {
+        if (maxChars <= 0 || text.length() <= maxChars) {
+            return text;
+        }
+        int cut = text.lastIndexOf(' ', maxChars);
+        return text.substring(0, cut > maxChars / 2 ? cut : maxChars).stripTrailing() + "\u2026";
     }
 
     private ObjectNode mcpResult(JsonNode payload) {
@@ -220,10 +231,11 @@ public class McpAggregator {
         String roles = "\"roles\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}";
         return List.of(
                 tool("search_knowledge", "Search approved project knowledge (ADRs, runbooks, conventions) in "
-                        + "Sestacon. Returns hits {source, score, text}; if Sestacon is down returns hits [] with "
+                        + "Sestacon. Returns hits {source, score, text} with text cut to maxChars (default 400, 0 = whole; get_document reads in full); if Sestacon is down returns hits [] with "
                         + "limitations [sestacon_unavailable]. Prose only - use Dylext tools for code.",
                         "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},"
-                                + "\"topK\":{\"type\":\"integer\"},\"sourceSystem\":{\"type\":\"string\"}," + roles
+                                + "\"topK\":{\"type\":\"integer\"},\"sourceSystem\":{\"type\":\"string\"},"
+                                + "\"maxChars\":{\"type\":\"integer\"}," + roles
                                 + "},\"required\":[\"query\"]}"),
                 tool("get_project_context", "Level-1 project context: the top knowledge hits for a project's "
                         + "architecture, conventions and decisions. Call once at session start.",

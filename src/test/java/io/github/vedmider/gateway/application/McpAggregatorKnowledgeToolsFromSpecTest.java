@@ -96,6 +96,22 @@ class McpAggregatorKnowledgeToolsFromSpecTest {
     }
 
     @Test
+    void longHitTextIsTruncatedToTheSnippetCapAndMaxCharsOverridesIt() throws Exception {
+        String longText = "word ".repeat(400);
+        apiResponse.set("[{\"source\":\"a.md\",\"score\":1.5,\"text\":\"" + longText + "\"}]");
+
+        String capped = payload(call("search_knowledge", "{\"query\":\"q\"}")).path("hits").get(0).path("text").asText();
+        String wide = payload(call("search_knowledge", "{\"query\":\"q\",\"maxChars\":1000}")).path("hits").get(0)
+                .path("text").asText();
+        String full = payload(call("search_knowledge", "{\"query\":\"q\",\"maxChars\":0}")).path("hits").get(0)
+                .path("text").asText();
+
+        assertThat(capped).hasSizeLessThanOrEqualTo(401).endsWith("\u2026");
+        assertThat(wide).hasSizeBetween(900, 1001).endsWith("\u2026");
+        assertThat(full).isEqualTo(longText);
+    }
+
+    @Test
     void getProjectContextQueriesWithTheProjectNameAndDefaultsTopKToFive() throws Exception {
         JsonNode r = call("get_project_context", "{\"project\":\"dylext\"}");
 
