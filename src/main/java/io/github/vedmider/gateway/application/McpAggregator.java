@@ -33,6 +33,10 @@ public class McpAggregator {
     private static final Logger log = LoggerFactory.getLogger(McpAggregator.class);
     private static final String PROTOCOL_VERSION = "2024-11-05";
     static final String SESTACON_PREFIX = "sestacon_";
+    static final List<String> WORKFLOW_TOOLS = List.of("prepare_implementation_context", "analyze_impact",
+            "explain_symbol", "get_evidence", "analysis_metrics");
+    static final List<String> KNOWLEDGE_TOOLS = List.of("search_knowledge", "get_project_context", "get_document");
+    private static final int PROJECT_CONTEXT_TOP_K = 5;
 
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http;
@@ -84,6 +88,8 @@ public class McpAggregator {
                     yield id == null ? null : error(id, -32601, "method not found: " + method);
                 }
             };
+        } catch (ToolFailure failure) {
+            return toolError(id, failure);
         } catch (UpstreamUnavailable unavailable) {
             return error(id, -32603, unavailable.getMessage());
         } catch (IllegalArgumentException bad) {
@@ -110,12 +116,22 @@ public class McpAggregator {
             HttpResponse<String> r = send("POST", dylextMcpUrl,
                     "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}", null, "dylext");
             JsonNode dylextTools = json.readTree(r.body()).path("result").path("tools");
+            List<JsonNode> workflow = new ArrayList<>();
+            List<JsonNode> engine = new ArrayList<>();
             if (dylextTools.isArray()) {
-                dylextTools.forEach(tools::add);
+                dylextTools.forEach(t -> (WORKFLOW_TOOLS.contains(t.path("name").asText()) ? workflow : engine).add(t));
             }
+            workflow.sort(java.util.Comparator.comparingInt(t -> WORKFLOW_TOOLS.indexOf(t.path("name").asText())));
+            workflow.forEach(tools::add);
+            knowledgeTools().forEach(tools::add);
+            engine.forEach(tools::add);
+            sestaconTools().forEach(tools::add);
+            return result;
         } catch (Exception e) {
-            // Degrade gracefully: still advertise Sestacon tools if Dylext is momentarily unreachable.
-            log.warn("dylext tools/list unavailable, serving sestacon tools only: {}", e.toString());
+            // Degrade gracefully: still advertise knowledge + Sestacon tools if Dylext is momentarily unreachable.
+            log.warn("dylext tools/list unavailable, serving knowledge and sestacon tools only: {}", e.toString());
+            tools.removeAll();
+            knowledgeTools().forEach(tools::add);
         }
         sestaconTools().forEach(tools::add);
         return result;
@@ -124,12 +140,99 @@ public class McpAggregator {
     private String callTool(JsonNode id, JsonNode req) throws Exception {
         JsonNode params = req.path("params");
         String name = params.path("name").asText("");
+        if (KNOWLEDGE_TOOLS.contains(name)) {
+            return ok(id, knowledgeCall(name, params.path("arguments")));
+        }
         if (name.startsWith(SESTACON_PREFIX)) {
             return ok(id, sestaconCall(name, params.path("arguments")));
         }
         // Dylext tool: forward the original JSON-RPC verbatim and return Dylext's response as-is
         // (its id/tokens/epoch/cached envelope is preserved).
         return send("POST", dylextMcpUrl, req.toString(), null, "dylext").body();
+    }
+
+    private ObjectNode knowledgeCall(String name, JsonNode args) throws Exception {
+        String roles = rolesHeader(args);
+        if (name.equals("get_document")) {
+            String documentId = requireText(args, "documentId").asText();
+            HttpResponse<String> r = send("GET", sestaconBaseUrl + "/api/documents/" + enc(documentId), null, roles,
+                    "sestacon");
+            if (r.statusCode() == 404) {
+                throw new ToolFailure("INVALID_SCOPE", "document not found or not readable: " + documentId,
+                        "Check the document id; a restricted document is indistinguishable from an unknown one.");
+            }
+            if (r.statusCode() >= 400) {
+                throw new IllegalStateException("get_document -> HTTP " + r.statusCode());
+            }
+            return mcpResult(json.readTree(r.body()));
+        }
+        boolean project = name.equals("get_project_context");
+        String query = project
+                ? requireText(args, "project").asText() + " architecture overview conventions decisions"
+                : requireText(args, "query").asText();
+        ObjectNode body = json.createObjectNode();
+        body.put("query", query);
+        if (args.has("topK")) {
+            body.set("topK", args.get("topK"));
+        } else if (project) {
+            body.put("topK", PROJECT_CONTEXT_TOP_K);
+        }
+        if (!project && args.hasNonNull("sourceSystem")) {
+            body.putObject("metadata").put("sourceSystem", args.get("sourceSystem").asText());
+        }
+        ObjectNode out = json.createObjectNode();
+        if (project) {
+            out.put("project", args.get("project").asText());
+        }
+        ArrayNode hits = out.putArray("hits");
+        try {
+            HttpResponse<String> r = send("POST", sestaconBaseUrl + "/api/retrieve", body.toString(), roles, "sestacon");
+            if (r.statusCode() >= 500) {
+                throw new UpstreamUnavailable("sestacon HTTP " + r.statusCode());
+            }
+            if (r.statusCode() >= 400) {
+                throw new IllegalArgumentException(name + " rejected: HTTP " + r.statusCode());
+            }
+            for (JsonNode h : json.readTree(r.body())) {
+                ObjectNode hit = hits.addObject();
+                hit.put("source", h.path("source").asText());
+                hit.put("score", Math.round(h.path("score").asDouble() * 100.0) / 100.0);
+                hit.put("text", h.path("text").asText());
+            }
+            out.put("staleness", "staleness_unverified");
+        } catch (UpstreamUnavailable | java.io.IOException unavailable) {
+            hits.removeAll();
+            out.putArray("limitations").add("sestacon_unavailable");
+            out.put("staleness", "staleness_unverified");
+        }
+        return mcpResult(out);
+    }
+
+    private ObjectNode mcpResult(JsonNode payload) {
+        ObjectNode result = json.createObjectNode();
+        ObjectNode item = result.putArray("content").addObject();
+        item.put("type", "text");
+        item.set("json", payload);
+        return result;
+    }
+
+    private List<ObjectNode> knowledgeTools() {
+        String roles = "\"roles\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}";
+        return List.of(
+                tool("search_knowledge", "Search approved project knowledge (ADRs, runbooks, conventions) in "
+                        + "Sestacon. Returns hits {source, score, text}; if Sestacon is down returns hits [] with "
+                        + "limitations [sestacon_unavailable]. Prose only - use Dylext tools for code.",
+                        "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},"
+                                + "\"topK\":{\"type\":\"integer\"},\"sourceSystem\":{\"type\":\"string\"}," + roles
+                                + "},\"required\":[\"query\"]}"),
+                tool("get_project_context", "Level-1 project context: the top knowledge hits for a project's "
+                        + "architecture, conventions and decisions. Call once at session start.",
+                        "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\"},"
+                                + "\"topK\":{\"type\":\"integer\"}," + roles + "},\"required\":[\"project\"]}"),
+                tool("get_document", "Read one whole knowledge document by id, in order. Unknown and "
+                        + "not-readable documents both return INVALID_SCOPE.",
+                        "{\"type\":\"object\",\"properties\":{\"documentId\":{\"type\":\"string\"}," + roles
+                                + "},\"required\":[\"documentId\"]}"));
     }
 
     private ObjectNode sestaconCall(String name, JsonNode args) throws Exception {
@@ -267,6 +370,18 @@ public class McpAggregator {
     }
 
     /** An upstream guard (rate limit, open circuit, or bulkhead) refused the call. */
+    /** A tool-level failure with a canonical code and recovery hint (Dylext's JSON-RPC -32001 shape). */
+    static final class ToolFailure extends RuntimeException {
+        final String code;
+        final String recovery;
+
+        ToolFailure(String code, String message, String recovery) {
+            super(message);
+            this.code = code;
+            this.recovery = recovery;
+        }
+    }
+
     static final class UpstreamUnavailable extends RuntimeException {
         UpstreamUnavailable(String message) {
             super(message);
@@ -300,6 +415,19 @@ public class McpAggregator {
         r.put("jsonrpc", "2.0");
         r.set("id", id == null ? json.nullNode() : id);
         r.set("result", result);
+        return r.toString();
+    }
+
+    private String toolError(JsonNode id, ToolFailure f) {
+        ObjectNode r = json.createObjectNode();
+        r.put("jsonrpc", "2.0");
+        r.set("id", id == null ? json.nullNode() : id);
+        ObjectNode err = r.putObject("error");
+        err.put("code", -32001);
+        err.put("message", f.getMessage());
+        ObjectNode data = err.putObject("data");
+        data.put("code", f.code);
+        data.put("recovery", f.recovery);
         return r.toString();
     }
 
