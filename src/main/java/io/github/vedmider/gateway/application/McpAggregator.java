@@ -386,6 +386,14 @@ public class McpAggregator {
 
     private HttpResponse<String> rawSend(String method, String url, String body, String roles) throws Exception {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url)).timeout(timeout);
+        String traceId = org.slf4j.MDC.get("traceId");
+        if (traceId != null) {
+            b.header("X-Trace-Id", traceId);
+        }
+        String requestId = org.slf4j.MDC.get("requestId");
+        if (requestId != null) {
+            b.header("X-Request-Id", requestId);
+        }
         if (roles != null && !roles.isBlank()) {
             b.header("X-Roles", roles);
         }

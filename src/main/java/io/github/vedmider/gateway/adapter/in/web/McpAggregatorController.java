@@ -1,6 +1,13 @@
 package io.github.vedmider.gateway.adapter.in.web;
 
+import io.github.vedmider.gateway.application.GatewayProxy;
 import io.github.vedmider.gateway.application.McpAggregator;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -14,6 +21,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 public class McpAggregatorController {
 
+    private static final Logger ACCESS = LoggerFactory.getLogger("gateway.access");
+
     private final McpAggregator aggregator;
 
     public McpAggregatorController(McpAggregator aggregator) {
@@ -21,11 +30,28 @@ public class McpAggregatorController {
     }
 
     @PostMapping(value = "/mcp", produces = "application/json")
-    public ResponseEntity<String> mcp(@RequestBody(required = false) String body) {
-        String response = aggregator.handle(body);
-        if (response == null) {
-            return ResponseEntity.noContent().build();   // JSON-RPC notification: no response
+    public ResponseEntity<String> mcp(@RequestBody(required = false) String body, HttpServletRequest request,
+                                      HttpServletResponse servletResponse) {
+        String traceId = GatewayProxy.traceId(request);
+        String inboundRequestId = request.getHeader("X-Request-Id");
+        String requestId = inboundRequestId == null || inboundRequestId.isBlank()
+                ? UUID.randomUUID().toString() : inboundRequestId;
+        MDC.put("traceId", traceId);
+        MDC.put("requestId", requestId);
+        servletResponse.setHeader("X-Trace-Id", traceId);
+        servletResponse.setHeader("X-Request-Id", requestId);
+        long start = System.nanoTime();
+        int status = 500;
+        try {
+            String response = aggregator.handle(body);
+            status = response == null ? 204 : 200;
+            return response == null ? ResponseEntity.noContent().build() : ResponseEntity.ok(response);
+        } finally {
+            ACCESS.info("method=POST path=/mcp provider=aggregator status={} durationMs={} requestId={} traceId={} "
+                    + "client={}", status, (System.nanoTime() - start) / 1_000_000, requestId, traceId,
+                    request.getRemoteAddr());
+            MDC.remove("traceId");
+            MDC.remove("requestId");
         }
-        return ResponseEntity.ok(response);
     }
 }

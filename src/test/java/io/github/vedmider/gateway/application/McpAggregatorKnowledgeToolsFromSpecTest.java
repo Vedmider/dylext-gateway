@@ -25,6 +25,8 @@ class McpAggregatorKnowledgeToolsFromSpecTest {
     private final AtomicReference<String> lastApi = new AtomicReference<>();
     private final AtomicReference<String> lastBody = new AtomicReference<>();
     private final AtomicReference<String> lastRoles = new AtomicReference<>();
+    private final AtomicReference<String> lastTrace = new AtomicReference<>();
+    private final AtomicReference<String> lastMcpTrace = new AtomicReference<>();
     private final AtomicInteger apiStatus = new AtomicInteger(200);
     private final AtomicReference<String> apiResponse = new AtomicReference<>();
 
@@ -35,6 +37,7 @@ class McpAggregatorKnowledgeToolsFromSpecTest {
         stub = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         stub.createContext("/mcp", ex -> {
             String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            lastMcpTrace.set(ex.getRequestHeaders().getFirst("X-Trace-Id"));
             respond(ex, 200, body.contains("\"tools/list\"")
                     ? "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":["
                         + "{\"name\":\"search_symbols\",\"description\":\"find\",\"inputSchema\":{}},"
@@ -50,6 +53,7 @@ class McpAggregatorKnowledgeToolsFromSpecTest {
             }
             List<String> roles = ex.getRequestHeaders().get("X-Roles");
             lastRoles.set(roles == null ? null : String.join(",", roles));
+            lastTrace.set(ex.getRequestHeaders().getFirst("X-Trace-Id"));
             respond(ex, apiStatus.get(), apiResponse.get());
         });
         stub.start();
@@ -191,5 +195,19 @@ class McpAggregatorKnowledgeToolsFromSpecTest {
     void anEngineToolIsStillForwardedVerbatimToDylext() throws Exception {
         JsonNode r = call("search_symbols", "{\"repo\":\"x\",\"query\":\"y\"}");
         assertThat(payload(r).path("forwarded").asBoolean()).isTrue();
+    }
+
+    @Test
+    void theCurrentTraceIdIsForwardedToSestaconAndToDylext() throws Exception {
+        org.slf4j.MDC.put("traceId", "feedfacefeedfacefeedfacefeedface");
+        try {
+            call("search_knowledge", "{\"query\":\"q\"}");
+            call("impact_of", "{\"symbolId\":\"r:a:A\"}");
+        } finally {
+            org.slf4j.MDC.clear();
+        }
+
+        assertThat(lastTrace.get()).isEqualTo("feedfacefeedfacefeedfacefeedface");
+        assertThat(lastMcpTrace.get()).isEqualTo("feedfacefeedfacefeedfacefeedface");
     }
 }

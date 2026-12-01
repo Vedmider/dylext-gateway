@@ -312,7 +312,8 @@ public class GatewayProxy {
     }
 
     /** W3C traceparent trace-id if present, else inbound X-Trace-Id, else a fresh 32-hex id. */
-    private static String traceId(HttpServletRequest request) {
+    /** W3C traceparent trace-id, else X-Trace-Id, else a generated 32-hex id. */
+    public static String traceId(HttpServletRequest request) {
         String traceparent = request.getHeader("traceparent");
         if (traceparent != null) {
             String[] parts = traceparent.split("-");
