@@ -1,0 +1,130 @@
+package io.github.vedmider.gateway.application;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.vedmider.gateway.domain.model.ProviderModule;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+/**
+ * Stateless outbox relay (S4.8): Dylext index_events after Sestacon's cursor -> Sestacon /api/events, in order,
+ * stopping at the first failure. Dylext never calls Sestacon; the gateway composes.
+ */
+@Component
+public class IndexEventRelay {
+
+    private static final Logger log = LoggerFactory.getLogger(IndexEventRelay.class);
+    private static final int PAGE = 100;
+
+    private final ObjectMapper json = new ObjectMapper();
+    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+    private final String dylextMcpUrl;
+    private final String sestaconBaseUrl;
+    private final String role;
+    private ScheduledExecutorService timer;
+    private boolean failing;
+
+    public IndexEventRelay(RouteRegistry routes, @Value("${gateway.relay.role:indexer}") String role) {
+        this.dylextMcpUrl = upstream(routes, "dylext") + "/mcp";
+        this.sestaconBaseUrl = upstream(routes, "sestacon");
+        this.role = role;
+    }
+
+    private static String upstream(RouteRegistry routes, String name) {
+        return routes.modules().stream().filter(m -> m.name().equals(name)).map(ProviderModule::upstreamBaseUrl)
+                .findFirst().orElseThrow(() -> new IllegalStateException("no upstream configured: " + name));
+    }
+
+    @jakarta.annotation.PostConstruct
+    void start() {
+        if (!enabled) {
+            return;
+        }
+        timer = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "gateway-event-relay");
+            t.setDaemon(true);
+            return t;
+        });
+        long ms = Math.max(200, interval.toMillis());
+        timer.scheduleWithFixedDelay(this::relayOnce, ms, ms, TimeUnit.MILLISECONDS);
+    }
+
+    @jakarta.annotation.PreDestroy
+    void stop() {
+        if (timer != null) {
+            timer.shutdownNow();
+        }
+    }
+
+    @Value("${gateway.relay.enabled:true}")
+    private boolean enabled = false;
+
+    @Value("${gateway.relay.interval:PT5S}")
+    private Duration interval = Duration.ofSeconds(5);
+
+    /** One relay pass; returns the number of events Sestacon accepted. Never throws. */
+    public int relayOnce() {
+        int forwarded = 0;
+        try {
+            HttpResponse<String> wm = http.send(HttpRequest.newBuilder(URI.create(sestaconBaseUrl
+                    + "/api/events/watermark")).timeout(Duration.ofSeconds(10)).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            if (wm.statusCode() != 200) {
+                return note(0, "sestacon watermark HTTP " + wm.statusCode());
+            }
+            long after = json.readTree(wm.body()).path("lastSeq").asLong(0);
+            ObjectNode call = json.createObjectNode();
+            call.put("jsonrpc", "2.0").put("id", 1).put("method", "tools/call");
+            ObjectNode params = call.putObject("params");
+            params.put("name", "index_events");
+            params.putObject("arguments").put("after", after).put("limit", PAGE);
+            HttpResponse<String> page = http.send(HttpRequest.newBuilder(URI.create(dylextMcpUrl))
+                    .timeout(Duration.ofSeconds(30)).header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(call.toString())).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            JsonNode events = json.readTree(page.body()).path("result").path("content").path(0).path("json")
+                    .path("events");
+            for (JsonNode e : events) {
+                HttpResponse<String> r = http.send(HttpRequest.newBuilder(URI.create(sestaconBaseUrl + "/api/events"))
+                        .timeout(Duration.ofSeconds(30)).header("Content-Type", "application/json")
+                        .header("X-Roles", role).POST(HttpRequest.BodyPublishers.ofString(e.toString())).build(),
+                        HttpResponse.BodyHandlers.ofString());
+                if (r.statusCode() / 100 != 2) {
+                    return note(forwarded, "event seq " + e.path("seq").asLong() + " -> HTTP " + r.statusCode());
+                }
+                forwarded++;
+            }
+            return note(forwarded, null);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return forwarded;
+        } catch (Exception e) {
+            return note(forwarded, e.getClass().getSimpleName() + ": " + e.getMessage());
+        }
+    }
+
+    /** Logs once when failures start and once on recovery (no log flood during an outage). */
+    private synchronized int note(int forwarded, String failure) {
+        if (failure != null && !failing) {
+            log.warn("event relay stopped: {} (forwarded {} this pass; retrying every tick)", failure, forwarded);
+        } else if (failure == null && failing) {
+            log.info("event relay recovered");
+        }
+        failing = failure != null;
+        if (forwarded > 0) {
+            log.debug("event relay forwarded {} event(s)", forwarded);
+        }
+        return forwarded;
+    }
+}
