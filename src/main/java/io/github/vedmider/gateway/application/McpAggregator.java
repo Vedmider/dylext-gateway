@@ -35,7 +35,8 @@ public class McpAggregator {
     static final String SESTACON_PREFIX = "sestacon_";
     static final List<String> WORKFLOW_TOOLS = List.of("prepare_implementation_context", "analyze_impact",
             "explain_symbol", "get_evidence", "analysis_metrics");
-    static final List<String> KNOWLEDGE_TOOLS = List.of("search_knowledge", "get_project_context", "get_document");
+    static final List<String> KNOWLEDGE_TOOLS = List.of("search_knowledge", "get_project_context", "get_document",
+            "resolve_context");
     private static final int PROJECT_CONTEXT_TOP_K = 5;
     private static final int DEFAULT_SNIPPET_CHARS = 400;
 
@@ -167,6 +168,9 @@ public class McpAggregator {
             }
             return mcpResult(json.readTree(r.body()));
         }
+        if (name.equals("resolve_context")) {
+            return resolveContext(args, roles);
+        }
         boolean project = name.equals("get_project_context");
         String query = project
                 ? requireText(args, "project").asText() + " architecture overview conventions decisions"
@@ -208,6 +212,36 @@ public class McpAggregator {
             out.put("staleness", "staleness_unverified");
         }
         return mcpResult(out);
+    }
+
+    /** Forwards to Sestacon /api/context/resolve (S4.6); Sestacon down -> empty sections + sestacon_unavailable. */
+    private ObjectNode resolveContext(JsonNode args, String roles) throws Exception {
+        ObjectNode body = json.createObjectNode();
+        for (String f : List.of("repoId", "revision", "targetSymbols", "targetPaths", "taskIntent", "tokenBudget",
+                "includeWorkingDrafts")) {
+            if (args.hasNonNull(f)) {
+                body.set(f, args.get(f));
+            }
+        }
+        try {
+            HttpResponse<String> r = send("POST", sestaconBaseUrl + "/api/context/resolve", body.toString(), roles,
+                    "sestacon");
+            if (r.statusCode() >= 500) {
+                throw new UpstreamUnavailable("sestacon HTTP " + r.statusCode());
+            }
+            if (r.statusCode() >= 400) {
+                throw new IllegalArgumentException("resolve_context rejected: HTTP " + r.statusCode()
+                        + " - give targetSymbols, targetPaths or taskIntent");
+            }
+            return mcpResult(json.readTree(r.body()));
+        } catch (UpstreamUnavailable | java.io.IOException unavailable) {
+            ObjectNode out = json.createObjectNode();
+            out.putArray("sections");
+            out.put("omittedCount", 0);
+            out.put("stalenessStatus", "staleness_unverified");
+            out.putArray("limitations").add("sestacon_unavailable");
+            return mcpResult(out);
+        }
     }
 
     /** Window of maxChars around the first query term hit (word-aligned, ellipsis on cut sides); <= 0 = whole text. */
@@ -258,6 +292,17 @@ public class McpAggregator {
                         + "architecture, conventions and decisions. Call once at session start.",
                         "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\"},"
                                 + "\"topK\":{\"type\":\"integer\"}," + roles + "},\"required\":[\"project\"]}"),
+                tool("resolve_context", "Knowledge for a code task: sections of APPROVED documents linked to "
+                        + "targetSymbols (ids or simple names) or targetPaths (repo paths), then taskIntent hits, "
+                        + "within tokenBudget (default 2000; omittedCount = what did not fit). Each section has docId, "
+                        + "docVersion, approvalStatus, stalenessStatus, staleReason, matchedBy. includeWorkingDrafts "
+                        + "adds drafts. Sestacon down -> sections [] + limitations [sestacon_unavailable].",
+                        "{\"type\":\"object\",\"properties\":{\"repoId\":{\"type\":\"string\"},"
+                                + "\"revision\":{\"type\":\"string\"},"
+                                + "\"targetSymbols\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},"
+                                + "\"targetPaths\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},"
+                                + "\"taskIntent\":{\"type\":\"string\"},\"tokenBudget\":{\"type\":\"integer\"},"
+                                + "\"includeWorkingDrafts\":{\"type\":\"boolean\"}," + roles + "}}"),
                 tool("get_document", "Read one whole knowledge document by id, in order. Unknown and "
                         + "not-readable documents both return INVALID_SCOPE.",
                         "{\"type\":\"object\",\"properties\":{\"documentId\":{\"type\":\"string\"}," + roles
