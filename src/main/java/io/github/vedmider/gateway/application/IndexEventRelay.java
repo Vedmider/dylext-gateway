@@ -32,13 +32,16 @@ public class IndexEventRelay {
     private final String dylextMcpUrl;
     private final String sestaconBaseUrl;
     private final String role;
+    private final String source;
     private ScheduledExecutorService timer;
     private boolean failing;
 
-    public IndexEventRelay(RouteRegistry routes, @Value("${gateway.relay.role:indexer}") String role) {
+    public IndexEventRelay(RouteRegistry routes, @Value("${gateway.relay.role:indexer}") String role,
+                           @Value("${gateway.relay.source:dylext}") String source) {
         this.dylextMcpUrl = upstream(routes, "dylext") + "/mcp";
         this.sestaconBaseUrl = upstream(routes, "sestacon");
         this.role = role;
+        this.source = source;
     }
 
     private static String upstream(RouteRegistry routes, String name) {
@@ -78,7 +81,8 @@ public class IndexEventRelay {
         int forwarded = 0;
         try {
             HttpResponse<String> wm = http.send(HttpRequest.newBuilder(URI.create(sestaconBaseUrl
-                    + "/api/events/watermark")).timeout(Duration.ofSeconds(10)).GET().build(),
+                    + "/api/events/watermark?source=" + java.net.URLEncoder.encode(source,
+                    java.nio.charset.StandardCharsets.UTF_8))).timeout(Duration.ofSeconds(10)).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
             if (wm.statusCode() != 200) {
                 return note(0, "sestacon watermark HTTP " + wm.statusCode());
@@ -96,6 +100,9 @@ public class IndexEventRelay {
             JsonNode events = json.readTree(page.body()).path("result").path("content").path(0).path("json")
                     .path("events");
             for (JsonNode e : events) {
+                if (e instanceof ObjectNode o) {
+                    o.put("source", source);
+                }
                 HttpResponse<String> r = http.send(HttpRequest.newBuilder(URI.create(sestaconBaseUrl + "/api/events"))
                         .timeout(Duration.ofSeconds(30)).header("Content-Type", "application/json")
                         .header("X-Roles", role).POST(HttpRequest.BodyPublishers.ofString(e.toString())).build(),

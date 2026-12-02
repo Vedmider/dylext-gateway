@@ -60,7 +60,7 @@ class IndexEventRelayFromSpecTest {
 
     @Test
     void eventsAfterSestaconsCursorAreForwardedInOrderUntilTheFirstFailure() throws Exception {
-        int forwarded = new IndexEventRelay(new RouteRegistry(base, base), "indexer").relayOnce();
+        int forwarded = new IndexEventRelay(new RouteRegistry(base, base), "indexer", "dylext").relayOnce();
 
         JsonNode call = json.readTree(mcpBody.get());
         assertThat(call.path("params").path("name").asText()).isEqualTo("index_events");
@@ -71,8 +71,29 @@ class IndexEventRelayFromSpecTest {
     }
 
     @Test
+    void passesItsSource() throws Exception {
+        List<String> sources = new CopyOnWriteArrayList<>();
+        AtomicReference<String> wmQuery = new AtomicReference<>();
+        stub.removeContext("/api/events/watermark");
+        stub.createContext("/api/events/watermark", ex -> {
+            wmQuery.set(ex.getRequestURI().getQuery());
+            respond(ex, 200, "{\"lastSeq\":5,\"repos\":{}}");
+        });
+        stub.removeContext("/api/events");
+        stub.createContext("/api/events", ex -> {
+            sources.add(json.readTree(ex.getRequestBody().readAllBytes()).path("source").asText());
+            respond(ex, 200, "{\"status\":\"processed\"}");
+        });
+
+        new IndexEventRelay(new RouteRegistry(base, base), "indexer", "dylext-b").relayOnce();
+
+        assertThat(wmQuery.get()).isEqualTo("source=dylext-b");
+        assertThat(sources).containsExactly("dylext-b", "dylext-b", "dylext-b");
+    }
+
+    @Test
     void anUnreachableUpstreamForwardsNothingAndDoesNotThrow() {
-        assertThat(new IndexEventRelay(new RouteRegistry("http://127.0.0.1:9", "http://127.0.0.1:9"), "indexer")
-                .relayOnce()).isZero();
+        assertThat(new IndexEventRelay(new RouteRegistry("http://127.0.0.1:9", "http://127.0.0.1:9"), "indexer",
+                "dylext").relayOnce()).isZero();
     }
 }
