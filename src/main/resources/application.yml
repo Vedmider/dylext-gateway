@@ -47,3 +47,10 @@ gateway:
   providers:
     dylext-url: http://localhost:18090    # Dylext /mcp (dynamic code structure + git)
     sestacon-url: http://localhost:18080  # Sestacon /api/* (static doc ingest + retrieval)
+  auth:
+    mode: loopback              # loopback (default: non-loopback needs X-Gateway-Token) | api-key (remote, S4.9)
+    loopback-bypass: false      # api-key mode: let loopback callers in without a key
+    # api-keys:                 # api-key mode: roles come from the key; X-Roles from the client is replaced
+    #   - id: ci                # logged as principal=ci (the key itself is never logged or forwarded)
+    #     sha256: <printf %s "$KEY" | sha256sum>
+    #     roles: [eng, indexer]

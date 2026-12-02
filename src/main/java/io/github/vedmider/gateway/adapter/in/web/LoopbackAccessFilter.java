@@ -23,10 +23,16 @@ public class LoopbackAccessFilter extends OncePerRequestFilter {
     private final boolean loopbackOnly;
     private final String token;
 
-    public LoopbackAccessFilter(@Value("${gateway.security.loopback-only:true}") boolean loopbackOnly,
-                                @Value("${gateway.security.token:}") String token) {
+    public LoopbackAccessFilter(boolean loopbackOnly, String token) {
         this.loopbackOnly = loopbackOnly;
         this.token = token;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public LoopbackAccessFilter(@Value("${gateway.security.loopback-only:true}") boolean loopbackOnly,
+                                @Value("${gateway.security.token:}") String token,
+                                @Value("${gateway.auth.mode:loopback}") String mode) {
+        this(loopbackOnly && !"api-key".equals(mode), token);   // api-key mode: ApiKeyAuthFilter decides
     }
 
     @Override

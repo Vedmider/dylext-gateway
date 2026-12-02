@@ -67,6 +67,18 @@ public class McpAggregator {
                 .orElseThrow(() -> new IllegalStateException("no upstream configured: " + name));
     }
 
+    private static final ThreadLocal<String> ENFORCED_ROLES = new ThreadLocal<>();
+
+    /** As {@link #handle(String)} with the caller's authenticated roles overriding any {@code roles} argument (S4.9). */
+    public String handle(String requestJson, String authenticatedRoles) {
+        ENFORCED_ROLES.set(authenticatedRoles);
+        try {
+            return handle(requestJson);
+        } finally {
+            ENFORCED_ROLES.remove();
+        }
+    }
+
     /** Handle one JSON-RPC request; returns the JSON-RPC response text, or null for a notification. */
     public String handle(String requestJson) {
         JsonNode req;
@@ -540,6 +552,10 @@ public class McpAggregator {
     }
 
     private static String rolesHeader(JsonNode args) {
+        String enforced = ENFORCED_ROLES.get();
+        if (enforced != null) {
+            return enforced;
+        }
         JsonNode roles = args.path("roles");
         if (roles.isArray()) {
             List<String> list = new ArrayList<>();

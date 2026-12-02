@@ -43,13 +43,15 @@ public class McpAggregatorController {
         long start = System.nanoTime();
         int status = 500;
         try {
-            String response = aggregator.handle(body);
+            Object who = request.getAttribute(ApiKeyAuthFilter.PRINCIPAL);
+            String response = who instanceof io.github.vedmider.gateway.application.Authenticator.Principal p
+                    ? aggregator.handle(body, String.join(",", p.roles())) : aggregator.handle(body);
             status = response == null ? 204 : 200;
             return response == null ? ResponseEntity.noContent().build() : ResponseEntity.ok(response);
         } finally {
             ACCESS.info("method=POST path=/mcp provider=aggregator status={} durationMs={} requestId={} traceId={} "
-                    + "client={}", status, (System.nanoTime() - start) / 1_000_000, requestId, traceId,
-                    request.getRemoteAddr());
+                    + "client={} principal={}", status, (System.nanoTime() - start) / 1_000_000, requestId, traceId,
+                    request.getRemoteAddr(), MDC.get("principal") == null ? "-" : MDC.get("principal"));
             MDC.remove("traceId");
             MDC.remove("requestId");
         }
