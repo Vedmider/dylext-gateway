@@ -36,7 +36,7 @@ public class McpAggregator {
     static final List<String> WORKFLOW_TOOLS = List.of("prepare_implementation_context", "analyze_impact",
             "explain_symbol", "get_evidence", "analysis_metrics");
     static final List<String> KNOWLEDGE_TOOLS = List.of("search_knowledge", "get_project_context", "get_document",
-            "resolve_context");
+            "resolve_context", "save_working_document", "update_working_document", "promote_document");
     private static final int PROJECT_CONTEXT_TOP_K = 5;
     private static final int DEFAULT_SNIPPET_CHARS = 400;
 
@@ -171,6 +171,9 @@ public class McpAggregator {
         if (name.equals("resolve_context")) {
             return resolveContext(args, roles);
         }
+        if (name.endsWith("_working_document") || name.equals("promote_document")) {
+            return lifecycle(name, args, roles);
+        }
         boolean project = name.equals("get_project_context");
         String query = project
                 ? requireText(args, "project").asText() + " architecture overview conventions decisions"
@@ -212,6 +215,39 @@ public class McpAggregator {
             out.put("staleness", "staleness_unverified");
         }
         return mcpResult(out);
+    }
+
+    /** Draft lifecycle tools (S4.7): forward to /api/documents/{id}/working|promote; a 4xx is a tool error. */
+    private ObjectNode lifecycle(String name, JsonNode args, String roles) throws Exception {
+        String id = requireText(args, "documentId").asText();
+        ObjectNode body = json.createObjectNode();
+        List<String> fields = name.equals("promote_document") ? List.of("to")
+                : List.of("content", "docType", "symbols", "paths", "supersedes", "aclTags");
+        for (String f : fields) {
+            if (args.hasNonNull(f)) {
+                body.set(f, args.get(f));
+            }
+        }
+        String method = name.equals("update_working_document") ? "PUT" : "POST";
+        String path = "/api/documents/" + enc(id) + (name.equals("promote_document") ? "/promote" : "/working");
+        HttpResponse<String> r = send(method, sestaconBaseUrl + path, body.toString(), roles, "sestacon");
+        if (r.statusCode() >= 500) {
+            throw new UpstreamUnavailable("sestacon HTTP " + r.statusCode());
+        }
+        if (r.statusCode() >= 400) {
+            String detail = r.body() == null ? "" : r.body();
+            try {
+                JsonNode e = json.readTree(detail);
+                detail = e.path("detail").asText(e.path("message").asText(detail));
+            } catch (Exception ignored) {
+                // not JSON: keep the raw body
+            }
+            throw new ToolFailure(r.statusCode() == 404 ? "INVALID_SCOPE" : "INVALID_REQUEST",
+                    name + " -> HTTP " + r.statusCode() + ": " + detail,
+                    r.statusCode() == 409 ? "save a new draft id (supersedes=<old id>) or check the current status"
+                            : "check documentId and roles");
+        }
+        return mcpResult(json.readTree(r.body()));
     }
 
     /** Forwards to Sestacon /api/context/resolve (S4.6); Sestacon down -> empty sections + sestacon_unavailable. */
@@ -303,6 +339,31 @@ public class McpAggregator {
                                 + "\"targetPaths\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},"
                                 + "\"taskIntent\":{\"type\":\"string\"},\"tokenBudget\":{\"type\":\"integer\"},"
                                 + "\"includeWorkingDrafts\":{\"type\":\"boolean\"}," + roles + "}}"),
+                tool("save_working_document", "Save a NEW working draft (design note, proposal) in Sestacon. "
+                        + "Drafts are hidden from search/resolve_context until promoted. supersedes names the approved "
+                        + "doc it would replace. 409 if the id exists.",
+                        "{\"type\":\"object\",\"properties\":{\"documentId\":{\"type\":\"string\"},"
+                                + "\"content\":{\"type\":\"string\"},\"docType\":{\"type\":\"string\"},"
+                                + "\"supersedes\":{\"type\":\"string\"},"
+                                + "\"symbols\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},"
+                                + "\"paths\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},"
+                                + "\"aclTags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}," + roles
+                                + "},\"required\":[\"documentId\",\"content\"]}"),
+                tool("update_working_document", "Replace the content of an existing working draft (continue it in a "
+                        + "later session). Omitted aclTags keep the draft's ACL. 409 if the doc is not a draft.",
+                        "{\"type\":\"object\",\"properties\":{\"documentId\":{\"type\":\"string\"},"
+                                + "\"content\":{\"type\":\"string\"},\"docType\":{\"type\":\"string\"},"
+                                + "\"supersedes\":{\"type\":\"string\"},"
+                                + "\"symbols\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},"
+                                + "\"paths\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},"
+                                + "\"aclTags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}," + roles
+                                + "},\"required\":[\"documentId\",\"content\"]}"),
+                tool("promote_document", "Change a document's lifecycle: working -> approved (default) or historical, "
+                        + "approved -> historical. Promoting a draft with supersedes moves the superseded doc to "
+                        + "historical. Only explicit promotion makes a draft authoritative.",
+                        "{\"type\":\"object\",\"properties\":{\"documentId\":{\"type\":\"string\"},"
+                                + "\"to\":{\"type\":\"string\",\"enum\":[\"approved\",\"historical\"]}," + roles
+                                + "},\"required\":[\"documentId\"]}"),
                 tool("get_document", "Read one whole knowledge document by id, in order. Unknown and "
                         + "not-readable documents both return INVALID_SCOPE.",
                         "{\"type\":\"object\",\"properties\":{\"documentId\":{\"type\":\"string\"}," + roles
