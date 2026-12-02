@@ -83,6 +83,21 @@ class McpAggregatorTest {
     }
 
     @Test
+    void dylextSchemasPassThroughUnchangedAndGatewayToolsDeclareTheirArguments() throws Exception {
+        JsonNode r = call("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
+        java.util.Map<String, JsonNode> byName = new java.util.HashMap<>();
+        r.path("result").path("tools").forEach(t -> byName.put(t.path("name").asText(), t));
+
+        assertThat(byName.get("search_symbols").path("inputSchema").toString()).isEqualTo("{\"type\":\"object\"}");
+        byName.forEach((name, t) -> {
+            if (name.startsWith("sestacon_") || List.of("search_knowledge", "resolve_context", "get_document")
+                    .contains(name)) {
+                assertThat(t.path("inputSchema").path("properties").size()).as(name).isPositive();
+            }
+        });
+    }
+
+    @Test
     void toolsListMergesDylextToolsAndSestaconTools() throws Exception {
         JsonNode r = call("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
         List<String> names = new ArrayList<>();
