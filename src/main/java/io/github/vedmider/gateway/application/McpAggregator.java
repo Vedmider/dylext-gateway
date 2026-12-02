@@ -136,6 +136,7 @@ public class McpAggregator {
                 dylextTools.forEach(t -> (WORKFLOW_TOOLS.contains(t.path("name").asText()) ? workflow : engine).add(t));
             }
             workflow.sort(java.util.Comparator.comparingInt(t -> WORKFLOW_TOOLS.indexOf(t.path("name").asText())));
+            workflow.forEach(McpAggregator::declareKnowledgeArgs);
             workflow.forEach(tools::add);
             knowledgeTools().forEach(tools::add);
             engine.forEach(tools::add);
@@ -169,7 +170,93 @@ public class McpAggregator {
         }
         // Dylext tool: forward the original JSON-RPC verbatim and return Dylext's response as-is
         // (its id/tokens/epoch/cached envelope is preserved).
-        return send("POST", dylextMcpUrl, req.toString(), null, "dylext").body();
+        String body = send("POST", dylextMcpUrl, req.toString(), null, "dylext").body();
+        if (KNOWLEDGE_WRAPPED.contains(name) && params.path("arguments").path("knowledge").asBoolean(true)) {
+            return withLinkedKnowledge(name, params.path("arguments"), body);
+        }
+        return body;
+    }
+
+    // ---- S5.16: linked Sestacon knowledge attached to prepare / explain ----
+
+    private static void declareKnowledgeArgs(JsonNode tool) {
+        if (!KNOWLEDGE_WRAPPED.contains(tool.path("name").asText())
+                || !(tool.path("inputSchema").path("properties") instanceof ObjectNode props)) {
+            return;
+        }
+        props.putObject("knowledge").put("type", "boolean")
+                .put("description", "attach linked Sestacon knowledge (default true)");
+        props.putObject("knowledgeBudget").put("type", "integer")
+                .put("description", "token budget of linkedKnowledge (default 400)");
+        props.putObject("includeWorkingDrafts").put("type", "boolean");
+        props.putObject("roles").put("type", "array").putObject("items").put("type", "string");
+    }
+
+    static final List<String> KNOWLEDGE_WRAPPED = List.of("prepare_implementation_context", "explain_symbol");
+    private static final int DEFAULT_KNOWLEDGE_BUDGET = 400;
+    private static final java.time.Duration KNOWLEDGE_TIMEOUT = java.time.Duration.ofMillis(1500);
+
+    private String withLinkedKnowledge(String tool, JsonNode args, String dylextBody) {
+        JsonNode resp;
+        try {
+            resp = json.readTree(dylextBody);
+        } catch (Exception e) {
+            return dylextBody;
+        }
+        JsonNode env = resp.path("result").path("content").path(0).path("json");
+        if (!(env instanceof ObjectNode envelope) || resp.has("error")) {
+            return dylextBody;
+        }
+        ObjectNode body = json.createObjectNode();
+        String repo = envelope.path("repoId").asText(args.path("repo").asText(null));
+        if (repo != null) {
+            body.put("repoId", repo);
+        }
+        if (envelope.hasNonNull("repoRevision")) {
+            body.put("revision", envelope.get("repoRevision").asText());
+        }
+        ArrayNode symbols = body.putArray("targetSymbols");
+        ArrayNode paths = body.putArray("targetPaths");
+        JsonNode payload = envelope.path("payload");
+        if (tool.equals("prepare_implementation_context")) {
+            payload.path("targets").forEach(t -> {
+                String id = t.path("id").asText("");
+                symbols.add(id);
+                String[] parts = id.split(":", 3);
+                if (parts.length == 3) {
+                    paths.add(parts[1]);
+                }
+            });
+        } else {
+            String id = args.path("symbolId").asText(args.path("symbol").asText(""));
+            if (!id.isBlank()) {
+                symbols.add(id);
+            }
+            String at = payload.path("symbol").path("at").asText("");
+            if (!at.isBlank()) {
+                paths.add(at.contains(":") ? at.substring(0, at.lastIndexOf(':')) : at);
+            }
+        }
+        if (symbols.isEmpty() && paths.isEmpty()) {
+            return dylextBody;
+        }
+        body.put("tokenBudget", args.path("knowledgeBudget").asInt(DEFAULT_KNOWLEDGE_BUDGET));
+        if (args.path("includeWorkingDrafts").asBoolean(false)) {
+            body.put("includeWorkingDrafts", true);
+        }
+        try {
+            HttpResponse<String> r = send("POST", sestaconBaseUrl + "/api/context/resolve", body.toString(),
+                    rolesHeader(args), "sestacon", KNOWLEDGE_TIMEOUT);
+            if (r.statusCode() >= 400) {
+                throw new UpstreamUnavailable("sestacon resolve HTTP " + r.statusCode());
+            }
+            envelope.set("linkedKnowledge", json.readTree(r.body()));
+        } catch (Exception unavailable) {
+            JsonNode limits = envelope.path("limitations");
+            ArrayNode out = limits.isArray() ? (ArrayNode) limits : envelope.putArray("limitations");
+            out.add("knowledge_unavailable");
+        }
+        return resp.toString();
     }
 
     private ObjectNode knowledgeCall(String name, JsonNode args) throws Exception {
@@ -655,6 +742,11 @@ public class McpAggregator {
     /** Apply the same per-provider rate-limit / circuit-breaker / bulkhead guards as the REST proxy. */
     private HttpResponse<String> send(String method, String url, String body, String roles, String provider)
             throws Exception {
+        return send(method, url, body, roles, provider, timeout);
+    }
+
+    private HttpResponse<String> send(String method, String url, String body, String roles, String provider,
+                                      java.time.Duration requestTimeout) throws Exception {
         if (!rateLimiters.forProvider(provider).tryConsume()) {
             throw new UpstreamUnavailable(provider + " rate limit exceeded");
         }
@@ -667,7 +759,7 @@ public class McpAggregator {
             throw new UpstreamUnavailable(provider + " at capacity");
         }
         try {
-            HttpResponse<String> r = rawSend(method, url, body, roles);
+            HttpResponse<String> r = rawSend(method, url, body, roles, requestTimeout);
             int s = r.statusCode();
             if (s == 502 || s == 503 || s == 504) {
                 breaker.recordFailure();
@@ -683,8 +775,9 @@ public class McpAggregator {
         }
     }
 
-    private HttpResponse<String> rawSend(String method, String url, String body, String roles) throws Exception {
-        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url)).timeout(timeout);
+    private HttpResponse<String> rawSend(String method, String url, String body, String roles,
+                                         java.time.Duration requestTimeout) throws Exception {
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url)).timeout(requestTimeout);
         String traceId = org.slf4j.MDC.get("traceId");
         if (traceId != null) {
             b.header("X-Trace-Id", traceId);
