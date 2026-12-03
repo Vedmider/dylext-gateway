@@ -2,6 +2,7 @@ package io.github.vedmider.gateway.application;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.vedmider.gateway.domain.model.ProviderModule;
 import java.net.URI;
@@ -87,7 +88,8 @@ public class IndexEventRelay {
             if (wm.statusCode() != 200) {
                 return note(0, "sestacon watermark HTTP " + wm.statusCode());
             }
-            long after = json.readTree(wm.body()).path("lastSeq").asLong(0);
+            JsonNode watermark = json.readTree(wm.body());
+            long after = watermark.path("lastSeq").asLong(0);
             ObjectNode call = json.createObjectNode();
             call.put("jsonrpc", "2.0").put("id", 1).put("method", "tools/call");
             ObjectNode params = call.putObject("params");
@@ -112,12 +114,77 @@ public class IndexEventRelay {
                 }
                 forwarded++;
             }
+            watermark.path("repos").fields().forEachRemaining(r -> {
+                if (r.getValue().path("gap").asBoolean(false)) {
+                    reconcile(r.getKey());
+                }
+            });
             return note(forwarded, null);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return forwarded;
         } catch (Exception e) {
             return note(forwarded, e.getClass().getSimpleName() + ": " + e.getMessage());
+        }
+    }
+
+    /**
+     * S5.25: after a snapshot gap Sestacon cannot see the renames it missed; check every linked symbol of the repo
+     * against the live index and report the missing ones. A failure leaves the gap for the next tick.
+     */
+    void reconcile(String repo) {
+        try {
+            HttpResponse<String> links = http.send(HttpRequest.newBuilder(URI.create(sestaconBaseUrl
+                    + "/api/events/links?repoId=" + java.net.URLEncoder.encode(repo, java.nio.charset.StandardCharsets.UTF_8)))
+                    .timeout(Duration.ofSeconds(30)).header("X-Roles", role).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            if (links.statusCode() != 200) {
+                return;
+            }
+            java.util.List<String> ids = new java.util.ArrayList<>();
+            json.readTree(links.body()).path("symbols").forEach(n -> {
+                if (n.asText().startsWith(repo + ":")) {
+                    ids.add(n.asText());   // repo:// links and bare names cannot be verified by id
+                }
+            });
+            ArrayNode missing = json.createArrayNode();
+            String revision = null;
+            for (int i = 0; i < ids.size(); i += 100) {
+                ObjectNode call = json.createObjectNode();
+                call.put("jsonrpc", "2.0").put("id", 1).put("method", "tools/call");
+                ObjectNode params = call.putObject("params");
+                params.put("name", "verify_symbols");
+                ArrayNode batch = params.putObject("arguments").putArray("ids");
+                ids.subList(i, Math.min(ids.size(), i + 100)).forEach(batch::add);
+                HttpResponse<String> r = http.send(HttpRequest.newBuilder(URI.create(dylextMcpUrl))
+                        .timeout(Duration.ofSeconds(30)).header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(call.toString())).build(),
+                        HttpResponse.BodyHandlers.ofString());
+                JsonNode result = json.readTree(r.body()).path("result").path("content").path(0).path("json");
+                if (result.isMissingNode()) {
+                    return;
+                }
+                revision = result.path("revision").asText(revision);
+                result.path("symbols").forEach(v -> {
+                    if (!v.path("exists").asBoolean(true)) {
+                        missing.add(v.path("symbolId").asText());
+                    }
+                });
+            }
+            ObjectNode body = json.createObjectNode().put("repoId", repo).put("revision", revision);
+            body.set("missing", missing);
+            HttpResponse<String> done = http.send(HttpRequest.newBuilder(URI.create(sestaconBaseUrl
+                    + "/api/events/reconcile")).timeout(Duration.ofSeconds(30)).header("Content-Type", "application/json")
+                    .header("X-Roles", role).POST(HttpRequest.BodyPublishers.ofString(body.toString())).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            if (done.statusCode() / 100 == 2) {
+                log.info("reconciled snapshot gap of repo {}: {} of {} linked symbol(s) missing", repo, missing.size(),
+                        ids.size());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            log.debug("gap reconciliation of repo {} failed (retrying next tick): {}", repo, e.toString());
         }
     }
 
