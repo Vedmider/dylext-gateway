@@ -88,13 +88,13 @@ class McpAggregatorKnowledgeToolsFromSpecTest {
     }
 
     @Test
-    void searchKnowledgeFiltersBySourceSystemAndReturnsOnlySourceScoreText() throws Exception {
+    void searchKnowledgeFiltersBySourceSystemAndReturnsOnlySourceSectionScoreText() throws Exception {
         JsonNode r = call("search_knowledge", "{\"query\":\"zorblax\",\"topK\":3,\"sourceSystem\":\"jira\"}");
 
         assertThat(lastApi.get()).isEqualTo("POST /api/retrieve");
         assertThat(lastBody.get()).contains("\"query\":\"zorblax\"").contains("\"topK\":3").contains("\"sourceSystem\":\"jira\"");
         JsonNode hit = payload(r).path("hits").get(0);
-        assertThat(hit.fieldNames()).toIterable().containsExactlyInAnyOrder("source", "score", "text");
+        assertThat(hit.fieldNames()).toIterable().containsExactlyInAnyOrder("source", "section", "score", "text");
         assertThat(hit.path("score").asDouble()).isEqualTo(1.23);
         assertThat(payload(r).path("staleness").asText()).isEqualTo("staleness_unverified");
     }
@@ -110,20 +110,20 @@ class McpAggregatorKnowledgeToolsFromSpecTest {
         String full = payload(call("search_knowledge", "{\"query\":\"q\",\"maxChars\":0}")).path("hits").get(0)
                 .path("text").asText();
 
-        assertThat(capped).hasSizeLessThanOrEqualTo(401).endsWith("\u2026");
+        assertThat(capped).hasSizeLessThanOrEqualTo(241).endsWith("\u2026");
         assertThat(wide).hasSizeBetween(900, 1001).endsWith("\u2026");
         assertThat(full).isEqualTo(longText);
     }
 
     @Test
-    void theSnippetIsCenteredOnTheFirstQueryTermNotTheChunkHead() throws Exception {
+    void theSnippetIsCenteredOnAQueryTermNotTheChunkHead() throws Exception {
         String text = "filler ".repeat(200) + "the zorblax retry budget is three attempts " + "tail ".repeat(200);
         apiResponse.set("[{\"source\":\"a.md\",\"score\":1.5,\"text\":\"" + text + "\"}]");
 
         String hit = payload(call("search_knowledge", "{\"query\":\"zorblax retry\"}")).path("hits").get(0)
                 .path("text").asText();
 
-        assertThat(hit).contains("zorblax retry budget").hasSizeLessThanOrEqualTo(402)
+        assertThat(hit).contains("zorblax retry budget").hasSizeLessThanOrEqualTo(242)
                 .startsWith("\u2026").endsWith("\u2026");
     }
 

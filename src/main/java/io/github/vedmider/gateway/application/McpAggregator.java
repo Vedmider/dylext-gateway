@@ -38,7 +38,7 @@ public class McpAggregator {
     static final List<String> KNOWLEDGE_TOOLS = List.of("search_knowledge", "get_project_context", "get_document",
             "resolve_context", "save_working_document", "update_working_document", "promote_document");
     private static final int PROJECT_CONTEXT_TOP_K = 5;
-    private static final int DEFAULT_SNIPPET_CHARS = 400;
+    private static final int DEFAULT_SNIPPET_CHARS = 240;
 
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http;
@@ -278,8 +278,7 @@ public class McpAggregator {
             return lifecycle(name, args, roles);
         }
         boolean project = name.equals("get_project_context");
-        String query = project
-                ? requireText(args, "project").asText() + " architecture overview conventions decisions"
+        String query = project ? projectQuery(requireText(args, "project").asText())
                 : requireText(args, "query").asText();
         ObjectNode body = json.createObjectNode();
         body.put("query", query);
@@ -307,9 +306,12 @@ public class McpAggregator {
             }
             for (JsonNode h : json.readTree(r.body())) {
                 ObjectNode hit = hits.addObject();
+                String text = CHUNK_LABEL.matcher(h.path("text").asText()).replaceFirst("");
+                String cut = snippet(text, maxChars, query);
                 hit.put("source", h.path("source").asText());
+                hit.put("section", sectionBefore(text, cut));
                 hit.put("score", Math.round(h.path("score").asDouble() * 100.0) / 100.0);
-                hit.put("text", snippet(h.path("text").asText(), maxChars, query));
+                hit.put("text", cut);
             }
             out.put("staleness", "staleness_unverified");
         } catch (UpstreamUnavailable | java.io.IOException unavailable) {
@@ -395,17 +397,57 @@ public class McpAggregator {
         }
     }
 
-    /** Window of maxChars around the first query term hit (word-aligned, ellipsis on cut sides); <= 0 = whole text. */
+    private static final java.util.regex.Pattern CHUNK_LABEL = java.util.regex.Pattern.compile("^\\[[^\\]\\n]*> chunk-\\d+]\\s*");
+    private static final java.util.regex.Pattern HEADING = java.util.regex.Pattern.compile("(?m)^#{1,6}\\s+(.+?)\\s*$");
+    private static final java.util.Set<String> GENERIC_DIRS = java.util.Set.of(".", "src", "test", "tests", "docs", "doc",
+            "scripts", "build", "target", "lib", "bin", "e2e", "specs", "config");
+
+    /** Project name + its non-generic modules and top-level dirs (from Dylext, when reachable) + the knowledge types. */
+    private String projectQuery(String project) {
+        java.util.LinkedHashSet<String> terms = new java.util.LinkedHashSet<>(List.of(project));
+        try {
+            JsonNode o = dylextTool("repo_overview", json.createObjectNode().put("repo", project));
+            o.path("modules").forEach(m -> terms.add(m.path("path").asText()));
+            o.path("topLevel").forEach(d -> terms.add(d.path("dir").asText()));
+        } catch (Exception unknownOrDown) {
+            // the project may not be an indexed repo; the name alone still retrieves
+        }
+        terms.removeIf(t -> t.isBlank() || GENERIC_DIRS.contains(t.toLowerCase(java.util.Locale.ROOT)));
+        return String.join(" ", terms) + " architecture overview conventions decisions";
+    }
+
+    /** Nearest markdown heading at or before the snippet; empty when the passage has none. */
+    static String sectionBefore(String text, String snippet) {
+        String core = snippet.replace("\u2026", "");
+        int at = core.isBlank() ? -1 : text.indexOf(core);
+        int limit = at < 0 ? text.length() : at + core.length();
+        String section = "";
+        java.util.regex.Matcher m = HEADING.matcher(text);
+        while (m.find() && m.start() < limit) {
+            section = m.group(1);
+        }
+        return section;
+    }
+
+    /** Window of maxChars holding the most distinct query terms (ties: earliest; word-aligned); <= 0 = whole text. */
     static String snippet(String text, int maxChars, String query) {
         if (maxChars <= 0 || text.length() <= maxChars) {
             return text;
         }
         String lower = text.toLowerCase(java.util.Locale.ROOT);
+        List<String> terms = java.util.Arrays.stream(query.toLowerCase(java.util.Locale.ROOT).split("[^\\p{L}\\p{N}_]+"))
+                .filter(t -> t.length() >= 3).distinct().toList();
         int anchor = -1;
-        for (String term : query.toLowerCase(java.util.Locale.ROOT).split("[^\\p{L}\\p{N}_]+")) {
-            int i = term.length() < 3 ? -1 : lower.indexOf(term);
-            if (i >= 0 && (anchor < 0 || i < anchor)) {
-                anchor = i;
+        int best = 0;
+        for (String term : terms) {
+            for (int i = lower.indexOf(term); i >= 0; i = lower.indexOf(term, i + 1)) {
+                int from = Math.max(0, Math.min(i - maxChars / 4, text.length() - maxChars));
+                String window = lower.substring(from, Math.min(text.length(), from + maxChars));
+                int score = (int) terms.stream().filter(window::contains).count();
+                if (score > best || (score == best && i < anchor)) {
+                    best = score;
+                    anchor = i;
+                }
             }
         }
         int start = anchor < 0 ? 0 : Math.max(0, Math.min(anchor - maxChars / 4, text.length() - maxChars));
