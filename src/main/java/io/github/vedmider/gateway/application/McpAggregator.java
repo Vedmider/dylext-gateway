@@ -155,12 +155,9 @@ public class McpAggregator {
     private String callTool(JsonNode id, JsonNode req) throws Exception {
         JsonNode params = req.path("params");
         String name = params.path("name").asText("");
-        if (name.equals("index_code_recall")) {
-            return ok(id, mcpResult(indexCodeRecall(requireText(params.path("arguments"), "repo").asText(),
-                    params.path("arguments").path("refresh").asBoolean(false))));
-        }
-        if (name.equals("recall_code")) {
-            return ok(id, recallCode(params.path("arguments")));
+        if (name.equals("index_code_recall") || name.equals("recall_code")) {   // S5.11f: retired S4.11 tools
+            throw new IllegalArgumentException(name + " was removed: use search_symbols {repo, query, mode: "
+                    + "\"semantic\"} (or \"hybrid\"); Dylext embeds its own symbols in the background");
         }
         if (KNOWLEDGE_TOOLS.contains(name)) {
             return ok(id, knowledgeCall(name, params.path("arguments")));
@@ -319,154 +316,6 @@ public class McpAggregator {
             hits.removeAll();
             out.putArray("limitations").add("sestacon_unavailable");
             out.put("staleness", "staleness_unverified");
-        }
-        return mcpResult(out);
-    }
-
-    // ---- S4.11 grounded code recall (ADR-09): embed -> resolve -> verify ----
-
-    private static final int CORPUS_PAGE = 200;
-    private static final int EMBED_BATCH = 100;
-    private final java.util.Map<String, ObjectNode> recallJobs = new java.util.concurrent.ConcurrentHashMap<>();
-    private final java.util.concurrent.ExecutorService recallPool = java.util.concurrent.Executors.newSingleThreadExecutor(
-            r -> {
-                Thread t = new Thread(r, "gateway-code-recall");
-                t.setDaemon(true);
-                return t;
-            });
-
-    /** Starts (or reports) the background job that embeds the repo's code corpus into Sestacon. */
-    private synchronized ObjectNode indexCodeRecall(String repo, boolean refresh) {
-        ObjectNode job = recallJobs.get(repo);
-        if (job != null && (job.path("status").asText().equals("running") || !refresh)) {
-            synchronized (job) {
-                return job.deepCopy();   // a finished job is reported until refresh=true re-runs it
-            }
-        }
-        ObjectNode fresh = json.createObjectNode();
-        fresh.put("repo", repo).put("status", "running").put("embedded", 0).put("total", 0);
-        recallJobs.put(repo, fresh);
-        recallPool.submit(() -> runEmbedding(repo, fresh));
-        return fresh.deepCopy();
-    }
-
-    private void runEmbedding(String repo, ObjectNode job) {
-        try {
-            int offset = 0;
-            while (true) {
-                JsonNode page = dylextTool("code_corpus", json.createObjectNode().put("repo", repo).put("offset", offset)
-                        .put("limit", CORPUS_PAGE));
-                JsonNode items = page.path("items");
-                synchronized (job) {
-                    job.put("total", page.path("total").asInt());
-                }
-                if (!items.isArray() || items.isEmpty()) {
-                    break;
-                }
-                for (int i = 0; i < items.size(); i += EMBED_BATCH) {
-                    ArrayNode batch = json.createArrayNode();
-                    for (int j = i; j < Math.min(i + EMBED_BATCH, items.size()); j++) {
-                        JsonNode it = items.get(j);
-                        ObjectNode chunk = batch.addObject();
-                        chunk.put("documentId", "code:" + it.path("symbolId").asText());
-                        chunk.put("content", it.path("text").asText());
-                        chunk.putObject("metadata").put("corpus", "code").put("repoId", repo)
-                                .put("symbolId", it.path("symbolId").asText())
-                                .put("revision", page.path("revision").asText(""));
-                    }
-                    HttpResponse<String> r = send("POST", sestaconBaseUrl + "/api/documents?sourceSystem=dylext-code",
-                            batch.toString(), null, "sestacon");
-                    if (r.statusCode() / 100 != 2) {
-                        throw new IllegalStateException("sestacon /api/documents -> HTTP " + r.statusCode());
-                    }
-                    synchronized (job) {
-                        job.put("embedded", job.path("embedded").asInt() + batch.size());
-                    }
-                }
-                offset += items.size();
-            }
-            synchronized (job) {
-                job.put("status", "done");
-            }
-        } catch (Exception e) {
-            synchronized (job) {
-                job.put("status", "failed").put("error", e.getClass().getSimpleName() + ": " + e.getMessage());
-            }
-            log.warn("code recall indexing failed for {}: {}", repo, e.toString());
-        }
-    }
-
-    /** Recall candidates by embedding, keep only symbols the live index confirms. */
-    private ObjectNode recallCode(JsonNode args) throws Exception {
-        String repo = requireText(args, "repo").asText();
-        String query = requireText(args, "query").asText();
-        int topK = Math.max(1, Math.min(args.path("topK").asInt(10), 50));
-        ObjectNode out = json.createObjectNode();
-        out.put("repo", repo).put("query", query);
-        ArrayNode results = out.putArray("results");
-        ArrayNode limitations = json.createArrayNode();
-        ObjectNode body = json.createObjectNode();
-        body.put("query", query).put("topK", topK * 3);
-        body.putObject("metadata").put("corpus", "code").put("repoId", repo);
-        JsonNode hits;
-        try {
-            HttpResponse<String> r = send("POST", sestaconBaseUrl + "/api/retrieve", body.toString(),
-                    rolesHeader(args), "sestacon");
-            if (r.statusCode() >= 500) {
-                throw new UpstreamUnavailable("sestacon HTTP " + r.statusCode());
-            }
-            if (r.statusCode() >= 400) {
-                throw new IllegalArgumentException("recall_code rejected: HTTP " + r.statusCode());
-            }
-            hits = json.readTree(r.body());
-        } catch (UpstreamUnavailable | java.io.IOException unavailable) {
-            limitations.add("sestacon_unavailable");
-            out.put("unverified", 0);
-            out.set("limitations", limitations);
-            return mcpResult(out);
-        }
-        String prefix = "code:" + repo + ":";
-        java.util.LinkedHashMap<String, Double> candidates = new java.util.LinkedHashMap<>();
-        for (JsonNode h : hits) {
-            String source = h.path("source").asText("");
-            if (source.startsWith(prefix)) {
-                candidates.putIfAbsent(source.substring("code:".length()), h.path("score").asDouble());
-            }
-        }
-        int unverified = 0;
-        if (!candidates.isEmpty()) {
-            ObjectNode verifyArgs = json.createObjectNode();
-            ArrayNode ids = verifyArgs.putArray("ids");
-            candidates.keySet().forEach(ids::add);
-            JsonNode verified = dylextTool("verify_symbols", verifyArgs);
-            out.put("revision", verified.path("revision").asText(null));
-            java.util.Map<String, JsonNode> byId = new java.util.HashMap<>();
-            verified.path("symbols").forEach(v -> byId.put(v.path("symbolId").asText(), v));
-            for (java.util.Map.Entry<String, Double> c : candidates.entrySet()) {
-                JsonNode v = byId.get(c.getKey());
-                if (v == null || !v.path("exists").asBoolean()) {
-                    unverified++;
-                    continue;
-                }
-                if (results.size() < topK) {
-                    ObjectNode row = results.addObject();
-                    row.put("symbolId", c.getKey());
-                    for (String f : List.of("kind", "signature", "path", "startLine", "endLine")) {
-                        row.set(f, v.path(f));
-                    }
-                    row.put("score", Math.round(c.getValue() * 1000.0) / 1000.0);
-                    row.put("provenance", "embedding").put("verified", true);
-                }
-            }
-        } else {
-            ObjectNode job = recallJobs.get(repo);
-            if (job == null || !job.path("status").asText().equals("done")) {
-                limitations.add("code_recall_not_indexed");
-            }
-        }
-        out.put("unverified", unverified);
-        if (!limitations.isEmpty()) {
-            out.set("limitations", limitations);
         }
         return mcpResult(out);
     }
@@ -630,20 +479,6 @@ public class McpAggregator {
                         "{\"type\":\"object\",\"properties\":{\"documentId\":{\"type\":\"string\"},"
                                 + "\"to\":{\"type\":\"string\",\"enum\":[\"approved\",\"historical\"]}," + roles
                                 + "},\"required\":[\"documentId\"]}"),
-                tool("index_code_recall", "Embed a repo's code corpus (Dylext code_corpus) into Sestacon's separate "
-                        + "code corpus for recall_code. Runs in the background; call again to see progress "
-                        + "{status running|done|failed, embedded, total}; refresh=true re-runs a finished job "
-                        + "(after new commits).",
-                        "{\"type\":\"object\",\"properties\":{\"repo\":{\"type\":\"string\"},"
-                                + "\"refresh\":{\"type\":\"boolean\"}},"
-                                + "\"required\":[\"repo\"]}"),
-                tool("recall_code", "Find code by INTENT when no name matches (\"where do we handle cert rotation\"): "
-                        + "embedding recall, then every hit is verified against the live Dylext index - only existing "
-                        + "symbols are returned {symbolId, kind, signature, path, lines, score, provenance embedding}; "
-                        + "unverified = stale hits dropped. Needs index_code_recall once. Use search_symbols for names.",
-                        "{\"type\":\"object\",\"properties\":{\"repo\":{\"type\":\"string\"},"
-                                + "\"query\":{\"type\":\"string\"},\"topK\":{\"type\":\"integer\"}," + roles
-                                + "},\"required\":[\"repo\",\"query\"]}"),
                 tool("get_document", "Read one whole knowledge document by id, in order. Unknown and "
                         + "not-readable documents both return INVALID_SCOPE.",
                         "{\"type\":\"object\",\"properties\":{\"documentId\":{\"type\":\"string\"}," + roles
