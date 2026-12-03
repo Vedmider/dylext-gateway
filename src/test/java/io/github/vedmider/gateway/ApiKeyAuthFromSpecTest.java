@@ -101,6 +101,14 @@ class ApiKeyAuthFromSpecTest {
     }
 
     @Test
+    void dylextKeyGetsIndexerRoleOnTheEmbedEndpoint() {
+        assertThat(call(HttpMethod.POST, "/api/embed", "{\"texts\":[\"a\"]}", Map.of("X-Api-Key", KEY,
+                "X-Roles", "anon")).getStatusCode().value()).isEqualTo(200);
+        assertThat(seen.get("/api/embed:roles")).as("S5.11b: Dylext's key carries the indexer role").contains("indexer");
+        assertThat(seen.get("/api/embed:auth")).isEqualTo("null|null");
+    }
+
+    @Test
     void aValidKeySetsTheRolesFromTheKeyAndNeverForwardsTheKey() {
         assertThat(call(HttpMethod.GET, "/api/thing", null, Map.of("Authorization", "Bearer " + KEY,
                 "X-Roles", "admin")).getStatusCode().value()).isEqualTo(200);
