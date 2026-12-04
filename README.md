@@ -18,6 +18,12 @@ The **single ingress** of the context stack. MCP clients call `POST /mcp`; REST 
   marked stale, and reconciles after gaps.
 - **Resilience** — per-provider rate limit, circuit breaker, bulkhead, retries for idempotent methods.
 
+## Using it with your AI
+Clone `dylext`, `sestacon` and `dylext-gateway` side by side, then tell your AI:
+**"Read AGENTS.md in dylext-gateway and follow it."** That file is the agent: what the apps are for, how to start
+them, how to connect (MCP or curl), which tool to call in which situation and how to read the results.
+Claude Code picks it up automatically (`CLAUDE.md`, `.mcp.json`). Tool reference: [docs/TOOLS.md](docs/TOOLS.md).
+
 ## Design invariants (do not break)
 - **Thin:** route, meter, guard and compose — never re-implement provider domain logic.
 - **Stateless:** no DB; horizontally scalable.

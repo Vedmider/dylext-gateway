@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "dylext-gateway": { "type": "http", "url": "http://localhost:18070/mcp" }
+  }
+}
