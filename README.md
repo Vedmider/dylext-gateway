@@ -5,31 +5,38 @@
 [![Spring Boot 3.3](https://img.shields.io/badge/Spring%20Boot-3.3-brightgreen.svg)](https://spring.io/projects/spring-boot)
 [![License: BSL 1.1](https://img.shields.io/badge/license-BSL--1.1-blue.svg)](LICENSE)
 
-A **thin, stateless MCP front door** for the context ecosystem. Agents talk to the gateway; it routes
-each tool call to the provider that owns it — **Dylext** (exact code + git), **Sestacon** (doc RAG),
-**code-memory** (fuzzy recall) — records per-call telemetry, and returns the provider's result
-verbatim. It holds **no state** (any cache is an external tier) and implements **no domain logic** —
-providers own the work. This is the "extract the router from the code provider" move: Dylext becomes a
-peer provider instead of the federation chokepoint.
+The **single ingress** of the context stack. MCP clients call `POST /mcp`; REST clients call `/api/**`.
 
-Status: Phase 1 (seam + telemetry). Dylext is the sole backend and already federates
-explain/recall/answer, so the gateway currently proxies every tool to it. Later increments add the
-Sestacon / code-memory providers directly and the epoch + capability-cache layers.
+- **`/mcp`** — one tool list: every Dylext tool (code, workflow, review, file tools, session memory) passed
+  through unchanged, plus gateway knowledge tools backed by Sestacon: `search_knowledge`,
+  `get_project_context`, `get_document`, `resolve_context`, `save_working_document`,
+  `update_working_document`, `promote_document`, and `sestacon_*` (retrieve, chat, documents, version).
+  `prepare_implementation_context` and `explain_symbol` gain `linkedKnowledge` (approved docs linked to the
+  target symbols/paths, within `knowledgeBudget`; `knowledge: false` turns it off).
+- **`/api/**`** — reverse proxy to Sestacon (ingest, retrieve, chat, documents).
+- **Event relay** — forwards Dylext's `index_events` (renames, deletions) to Sestacon so linked docs are
+  marked stale, and reconciles after gaps.
+- **Resilience** — per-provider rate limit, circuit breaker, bulkhead, retries for idempotent methods.
 
 ## Design invariants (do not break)
-- **Thin:** route, meter, (later) cache/ground — never re-implement provider domain logic.
-- **Stateless:** no DB; horizontally scalable; cache lives in an external tier.
-- **Additive:** the MCP tool surface mirrors the providers'; existing agents keep working.
+- **Thin:** route, meter, guard and compose — never re-implement provider domain logic.
+- **Stateless:** no DB; horizontally scalable.
+- **Additive:** the provider tool surfaces pass through; existing agents keep working.
 
 ## Run
 ```bash
-mvn -B spring-boot:run        # starts on :18070 (Dylext expected on :18090)
-# point an MCP client / dx-style caller at POST http://localhost:18070/mcp
+source ../dylext/env.sh && mvn -B verify      # ~100 tests
+mvn -B spring-boot:run                         # :18070; Dylext on :18090, Sestacon on :18080
+# MCP client: POST http://localhost:18070/mcp
 ```
-Config: `gateway.providers.dylext-url` (default `http://localhost:18090`), `gateway.telemetry-enabled`.
-Metrics: `GET /actuator/prometheus` (`gateway.calls` timer tagged provider/tool/outcome).
 
-Security: bind loopback-only in deployment (add an access filter, as Dylext does for `/mcp`).
+Config (`src/main/resources/application.yml`): `gateway.providers.dylext-url|sestacon-url`, provider tokens
+`gateway.providers.dylext-token|sestacon-token`, `gateway.auth.mode` = `loopback` (default, single user) |
+`api-key` (hashed keys, expiry, per-key rate limit, reloadable `api-keys-file`) | `oidc` (JWT via JWKS).
+Every guarded request writes one `gateway.audit` line (principal, tool, status). Startup logs a
+`security_posture` WARN per unprotected path. Remote deployments: **[docs/SECURITY-HARDENING.md](docs/SECURITY-HARDENING.md)**
+(auth, closing direct provider access, audit, TLS proxy).
+Metrics: `GET /actuator/prometheus` (`gateway.proxy` timer tagged provider/method/status).
 
 ## Enterprise setup & support
 The gateway is free for non-production use. If you want to run it in production — or want the whole
