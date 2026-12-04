@@ -18,38 +18,24 @@ before this edit, is my change safe, why is it built like this. Plain `grep` is 
 known place.
 
 ## 1. Start the apps (once per machine)
-Prerequisites: Java 21, Maven, Docker (for Sestacon), git. The three repos side by side:
+You need Java 21, Maven, Docker and git. Clone the three repos into one folder:
 ```bash
-git clone https://github.com/Vedmider/dylext && git clone https://github.com/Vedmider/sestacon \
-  && git clone https://github.com/Vedmider/dylext-gateway
+git clone https://github.com/Vedmider/dylext
+git clone https://github.com/Vedmider/sestacon
+git clone https://github.com/Vedmider/dylext-gateway
 ```
-Start them from the folder that holds the three repos. Dylext and the gateway keep running, so give each its own
-terminal:
-```bash
-# terminal 1 - Sestacon on :18080 (Docker; downloads its embedding model on first run, then returns)
-(cd sestacon && bash scripts/dev-local.sh up)
-
-# terminal 2 - Dylext on :18090 (SQLite file store, no database container needed)
-cd dylext && mvn -B -q -DskipTests package
-java -Dserver.port=18090 -Ddylext.embedder.url=http://localhost:18080 -jar target/dylext-1.0.0.jar \
-  --spring.profiles.active=sqlite --dylext.sqlite.path=$HOME/.dylext/dylext.db
-
-# terminal 3 - gateway on :18070
-cd dylext-gateway && mvn -B -q -DskipTests package && java -jar target/dylext-gateway-1.0.0.jar
-```
-Check: `curl -s localhost:18070/actuator/health` shows `UP` with `dylext` and `sestacon` reachable.
-Sestacon is optional: without it code tools work, knowledge tools report `knowledge_unavailable` and semantic
-search falls back to name search. Java works out of the box. Python, Go and TypeScript need parser sidecars
-(Docker), started before Dylext:
+Start everything with the scripts in `dylext` (each builds what it needs on first run and returns when ready):
 ```bash
 cd dylext
-docker build -t dylext-python-parser parsers/python && docker run -d -p 9091:9091 dylext-python-parser
-docker build -t dylext-go-parser parsers/go && docker run -d -p 9092:9092 dylext-go-parser
-docker build -t dylext-ts-parser parsers/ts && docker run -d -p 9093:9093 dylext-ts-parser
+bash agents/tester/sestacon.sh up    # Sestacon  :18080  project knowledge (first run downloads a model)
+bash agents/tester/parsers.sh up     # optional: Python, Go, TypeScript parsers (Java needs none)
+bash agents/tester/dylext.sh up      # Dylext    :18090  code context (+ its Postgres container)
+bash agents/tester/gateway.sh up     # gateway   :18070  the endpoint your AI talks to
 ```
-Then add `-Ddylext.parsers.python=http://localhost:9091 -Ddylext.parsers.go=http://localhost:9092
--Ddylext.parsers.typescript=http://localhost:9093` to the Dylext `java` command. The `languages` tool shows which
-languages are available.
+Check: `bash agents/tester/gateway.sh status` shows `UP` with `dylext` and `sestacon` reachable.
+Stop: the same scripts with `down` (`dylext.sh down` also removes its database; `down --keep-db` keeps it).
+Sestacon is optional: without it code tools work, knowledge tools report `knowledge_unavailable` and semantic
+search falls back to name search. The `languages` tool shows which languages can be analysed.
 
 ## 2. Connect your AI
 - **MCP (preferred).** Add an HTTP MCP server `http://localhost:18070/mcp`:
