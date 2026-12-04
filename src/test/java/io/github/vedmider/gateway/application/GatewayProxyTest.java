@@ -106,6 +106,23 @@ class GatewayProxyTest {
     }
 
     @Test
+    void theAuthenticatedPrincipalIsForwardedAndAClientSuppliedOneIsDropped() throws Exception {
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/echo");
+        req.addHeader("X-Dylext-Principal", "mallory");
+        org.slf4j.MDC.put("principal", "alice");
+        try {
+            run(proxy(url(), 0), req);
+        } finally {
+            org.slf4j.MDC.remove("principal");
+        }
+        assertThat(seenHeaders.get("X-dylext-principal")).containsExactly("alice");
+
+        seenHeaders.clear();
+        run(proxy(url(), 0), req);
+        assertThat(seenHeaders).as("anonymous: no principal at all").doesNotContainKey("X-dylext-principal");
+    }
+
+    @Test
     void backoffIsCappedExponentialWithFullJitter() {
         GatewayProxy p = proxy(url(), 0);                       // base=1ms, cap=2000ms, jitter=true
         assertThat(p.computeBackoffMs(1, 1.0)).isEqualTo(1);    // base

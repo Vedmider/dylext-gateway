@@ -43,7 +43,9 @@ public class GatewayProxy {
             "transfer-encoding", "keep-alive", "te", "trailer", "upgrade", "accept-encoding",
             "expect", "date", "via", "warning", "from");
     private static final Set<String> MANAGED_HEADERS = Set.of("x-forwarded-for", "x-forwarded-proto",
-            "x-forwarded-host", "x-request-id", "x-trace-id");
+            "x-forwarded-host", "x-request-id", "x-trace-id", "x-dylext-principal");
+    /** The authenticated caller for Dylext's per-caller data (dylext S5.30); never taken from the client. */
+    static final String PRINCIPAL = "X-Dylext-Principal";
     private static final Set<Integer> RETRYABLE_STATUS = Set.of(502, 503, 504);
 
     static final String REQUEST_ID = "X-Request-Id";
@@ -286,6 +288,10 @@ public class GatewayProxy {
         }
         out.header(REQUEST_ID, requestId);
         out.header(TRACE_ID, traceId);
+        String principal = MDC.get("principal");
+        if (principal != null && !principal.isBlank()) {
+            out.header(PRINCIPAL, principal);
+        }
     }
 
     private static boolean isBodyless(HttpServletRequest request) {

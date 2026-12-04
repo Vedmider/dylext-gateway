@@ -664,6 +664,10 @@ public class McpAggregator {
         if (requestId != null) {
             b.header("X-Request-Id", requestId);
         }
+        String principal = org.slf4j.MDC.get("principal");
+        if (principal != null && !principal.isBlank() && url.contains("/mcp")) {
+            b.header(GatewayProxy.PRINCIPAL, principal);
+        }
         if (roles != null && !roles.isBlank()) {
             b.header("X-Roles", roles);
         }
