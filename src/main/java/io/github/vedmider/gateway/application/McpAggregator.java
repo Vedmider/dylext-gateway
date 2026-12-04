@@ -1,5 +1,6 @@
 package io.github.vedmider.gateway.application;
 
+import java.net.URLDecoder;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -217,7 +218,7 @@ public class McpAggregator {
         JsonNode payload = envelope.path("payload");
         if (tool.equals("prepare_implementation_context")) {
             payload.path("targets").forEach(t -> {
-                String id = t.path("id").asText("");
+                String id = legacyId(t.path("id").asText(""));
                 symbols.add(id);
                 String[] parts = id.split(":", 3);
                 if (parts.length == 3) {
@@ -225,7 +226,7 @@ public class McpAggregator {
                 }
             });
         } else {
-            String id = args.path("symbolId").asText(args.path("symbol").asText(""));
+            String id = legacyId(args.path("symbolId").asText(args.path("symbol").asText("")));
             if (!id.isBlank()) {
                 symbols.add(id);
             }
@@ -749,5 +750,24 @@ public class McpAggregator {
         err.put("code", code);
         err.put("message", message);
         return r.toString();
+    }
+
+    /** Dylext contract v2 {@code repo://<repo>/<path>#<symbolPath>} (percent-encoded) -> {@code repo:path:symbolPath}. */
+    static String legacyId(String id) {
+        if (id == null || !id.startsWith("repo://")) {
+            return id;
+        }
+        String rest = id.substring("repo://".length());
+        int slash = rest.indexOf('/');
+        int hash = slash < 0 ? -1 : rest.indexOf('#', slash);
+        if (slash <= 0 || hash < 0) {
+            return id;
+        }
+        return decode(rest.substring(0, slash)) + ":" + decode(rest.substring(slash + 1, hash)) + ":"
+                + decode(rest.substring(hash + 1));
+    }
+
+    private static String decode(String s) {
+        return s.indexOf('%') < 0 ? s : URLDecoder.decode(s.replace("+", "%2B"), StandardCharsets.UTF_8);
     }
 }

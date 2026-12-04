@@ -35,6 +35,7 @@ class McpAggregatorWorkflowKnowledgeFromSpecTest {
     private final AtomicReference<String> lastRoles = new AtomicReference<>();
     private volatile int resolveStatus = 200;
     private volatile long resolveDelayMs = 0;
+    private volatile String prepareResponse = PREPARE;
 
     @BeforeEach
     void startStub() throws Exception {
@@ -42,7 +43,7 @@ class McpAggregatorWorkflowKnowledgeFromSpecTest {
         stub.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
         stub.createContext("/mcp", ex -> {
             String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-            respond(ex, 200, body.contains("explain_symbol") ? EXPLAIN : PREPARE);
+            respond(ex, 200, body.contains("explain_symbol") ? EXPLAIN : prepareResponse);
         });
         stub.createContext("/api/context/resolve", ex -> {
             resolveCalls.incrementAndGet();
@@ -143,5 +144,19 @@ class McpAggregatorWorkflowKnowledgeFromSpecTest {
 
         envelope("prepare_implementation_context", "{\"repo\":\"fx\",\"query\":\"PgStore\",\"includeWorkingDrafts\":true}");
         assertThat(json.readTree(lastBody.get()).path("includeWorkingDrafts").asBoolean()).isTrue();
+    }
+
+    @Test
+    void contractVersion2UrisAreSentAsLegacyIdsAndPaths() throws Exception {
+        prepareResponse = PREPARE.replace("fx:src/fx/PgStore.java:fx.PgStore", "repo://fx/src/fx/Pg%20Store.java#fx.PgStore");
+
+        envelope("prepare_implementation_context", "{\"repo\":\"fx\",\"query\":\"PgStore\"}");
+        JsonNode sent = json.readTree(lastBody.get());
+        assertThat(sent.path("targetSymbols").toString()).contains("fx:src/fx/Pg Store.java:fx.PgStore");
+        assertThat(sent.path("targetPaths").toString()).contains("src/fx/Pg Store.java");
+
+        envelope("explain_symbol", "{\"symbolId\":\"repo://fx/src/fx/PgStore.java#fx.PgStore\"}");
+        assertThat(json.readTree(lastBody.get()).path("targetSymbols").toString())
+                .contains("fx:src/fx/PgStore.java:fx.PgStore");
     }
 }
