@@ -10,6 +10,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -34,6 +35,8 @@ public class IndexEventRelay {
     private final String sestaconBaseUrl;
     private final String role;
     private final String source;
+    private final Map<String, String> dylextAuth;
+    private final Map<String, String> sestaconAuth;
     private ScheduledExecutorService timer;
     private boolean failing;
 
@@ -43,6 +46,26 @@ public class IndexEventRelay {
         this.sestaconBaseUrl = upstream(routes, "sestacon");
         this.role = role;
         this.source = source;
+        this.dylextAuth = auth(routes, "dylext");
+        this.sestaconAuth = auth(routes, "sestacon");
+    }
+
+    // the relay's credential is the providers' internal token (dylext S5.32 UC-G32.5), not just X-Roles
+    private static Map<String, String> auth(RouteRegistry routes, String name) {
+        return routes.modules().stream().filter(m -> m.name().equals(name)).map(ProviderModule::upstreamHeaders)
+                .findFirst().orElse(Map.of());
+    }
+
+    private HttpRequest.Builder toSestacon(URI uri) {
+        HttpRequest.Builder b = HttpRequest.newBuilder(uri);
+        sestaconAuth.forEach(b::header);
+        return b;
+    }
+
+    private HttpRequest.Builder toDylext(URI uri) {
+        HttpRequest.Builder b = HttpRequest.newBuilder(uri);
+        dylextAuth.forEach(b::header);
+        return b;
     }
 
     private static String upstream(RouteRegistry routes, String name) {
@@ -81,7 +104,7 @@ public class IndexEventRelay {
     public int relayOnce() {
         int forwarded = 0;
         try {
-            HttpResponse<String> wm = http.send(HttpRequest.newBuilder(URI.create(sestaconBaseUrl
+            HttpResponse<String> wm = http.send(toSestacon(URI.create(sestaconBaseUrl
                     + "/api/events/watermark?source=" + java.net.URLEncoder.encode(source,
                     java.nio.charset.StandardCharsets.UTF_8))).timeout(Duration.ofSeconds(10)).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
@@ -95,7 +118,7 @@ public class IndexEventRelay {
             ObjectNode params = call.putObject("params");
             params.put("name", "index_events");
             params.putObject("arguments").put("after", after).put("limit", PAGE);
-            HttpResponse<String> page = http.send(HttpRequest.newBuilder(URI.create(dylextMcpUrl))
+            HttpResponse<String> page = http.send(toDylext(URI.create(dylextMcpUrl))
                     .timeout(Duration.ofSeconds(30)).header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(call.toString())).build(),
                     HttpResponse.BodyHandlers.ofString());
@@ -105,7 +128,7 @@ public class IndexEventRelay {
                 if (e instanceof ObjectNode o) {
                     o.put("source", source);
                 }
-                HttpResponse<String> r = http.send(HttpRequest.newBuilder(URI.create(sestaconBaseUrl + "/api/events"))
+                HttpResponse<String> r = http.send(toSestacon(URI.create(sestaconBaseUrl + "/api/events"))
                         .timeout(Duration.ofSeconds(30)).header("Content-Type", "application/json")
                         .header("X-Roles", role).POST(HttpRequest.BodyPublishers.ofString(e.toString())).build(),
                         HttpResponse.BodyHandlers.ofString());
@@ -134,7 +157,7 @@ public class IndexEventRelay {
      */
     void reconcile(String repo) {
         try {
-            HttpResponse<String> links = http.send(HttpRequest.newBuilder(URI.create(sestaconBaseUrl
+            HttpResponse<String> links = http.send(toSestacon(URI.create(sestaconBaseUrl
                     + "/api/events/links?repoId=" + java.net.URLEncoder.encode(repo, java.nio.charset.StandardCharsets.UTF_8)))
                     .timeout(Duration.ofSeconds(30)).header("X-Roles", role).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
@@ -156,7 +179,7 @@ public class IndexEventRelay {
                 params.put("name", "verify_symbols");
                 ArrayNode batch = params.putObject("arguments").putArray("ids");
                 ids.subList(i, Math.min(ids.size(), i + 100)).forEach(batch::add);
-                HttpResponse<String> r = http.send(HttpRequest.newBuilder(URI.create(dylextMcpUrl))
+                HttpResponse<String> r = http.send(toDylext(URI.create(dylextMcpUrl))
                         .timeout(Duration.ofSeconds(30)).header("Content-Type", "application/json")
                         .POST(HttpRequest.BodyPublishers.ofString(call.toString())).build(),
                         HttpResponse.BodyHandlers.ofString());
@@ -173,7 +196,7 @@ public class IndexEventRelay {
             }
             ObjectNode body = json.createObjectNode().put("repoId", repo).put("revision", revision);
             body.set("missing", missing);
-            HttpResponse<String> done = http.send(HttpRequest.newBuilder(URI.create(sestaconBaseUrl
+            HttpResponse<String> done = http.send(toSestacon(URI.create(sestaconBaseUrl
                     + "/api/events/reconcile")).timeout(Duration.ofSeconds(30)).header("Content-Type", "application/json")
                     .header("X-Roles", role).POST(HttpRequest.BodyPublishers.ofString(body.toString())).build(),
                     HttpResponse.BodyHandlers.ofString());

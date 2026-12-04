@@ -12,6 +12,8 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -27,12 +29,16 @@ class McpAggregatorTest {
     private final AtomicReference<String> lastApiBody = new AtomicReference<>();
     private final AtomicReference<String> lastApiRoles = new AtomicReference<>();
 
+    private final Map<String, String> tokens = new ConcurrentHashMap<>();
+
     @BeforeEach
     void startStub() throws Exception {
         stub = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         stub.createContext("/mcp", exchange -> {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             lastMcpBody.set(body);
+            tokens.put("/mcp", String.valueOf(exchange.getRequestHeaders().get("X-Dylext-Token"))
+                    + String.valueOf(exchange.getRequestHeaders().get("X-Sestacon-Token")));
             String resp = body.contains("\"tools/list\"")
                     ? "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":["
                         + "{\"name\":\"search_symbols\",\"description\":\"find\",\"inputSchema\":{\"type\":\"object\"}},"
@@ -43,6 +49,8 @@ class McpAggregatorTest {
         });
         stub.createContext("/api", exchange -> {
             lastApiPath.set(exchange.getRequestMethod() + " " + exchange.getRequestURI());
+            tokens.put("/api", String.valueOf(exchange.getRequestHeaders().get("X-Dylext-Token"))
+                    + String.valueOf(exchange.getRequestHeaders().get("X-Sestacon-Token")));
             try (InputStream in = exchange.getRequestBody()) {
                 lastApiBody.set(new String(in.readAllBytes(), StandardCharsets.UTF_8));
             }
@@ -73,6 +81,19 @@ class McpAggregatorTest {
 
     private JsonNode call(String requestJson) throws Exception {
         return json.readTree(aggregator.handle(requestJson));
+    }
+
+    @Test
+    void eachProviderGetsOnlyItsOwnInternalToken() throws Exception {
+        String sestaconBase = base.replace("127.0.0.1", "localhost");
+        McpAggregator withTokens = new McpAggregator(new RouteRegistry(base, sestaconBase, "dtok", "stok"),
+                new CircuitBreakerRegistry(5, 10_000), new RateLimiterRegistry(0, 0), new BulkheadRegistry(0, 0), 5);
+        withTokens.handle("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":"
+                + "\"search_symbols\",\"arguments\":{\"repo\":\"r\",\"query\":\"q\"}}}");
+        withTokens.handle("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":"
+                + "\"search_knowledge\",\"arguments\":{\"query\":\"zorblax\"}}}");
+        assertThat(tokens.get("/mcp")).isEqualTo("[dtok]null");
+        assertThat(tokens.get("/api")).isEqualTo("null[stok]");
     }
 
     @Test

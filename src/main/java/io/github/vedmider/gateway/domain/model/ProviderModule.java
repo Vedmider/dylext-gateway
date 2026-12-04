@@ -1,5 +1,6 @@
 package io.github.vedmider.gateway.domain.model;
 
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -9,10 +10,22 @@ import java.util.Set;
  * only for discovery.
  */
 public record ProviderModule(String name, String pathPrefix, String upstreamBaseUrl,
-                             Set<Capability> capabilities) {
+                             Set<Capability> capabilities, Map<String, String> upstreamHeaders) {
 
     public ProviderModule {
         capabilities = Set.copyOf(capabilities);
+        upstreamHeaders = Map.copyOf(upstreamHeaders);
+    }
+
+    public ProviderModule(String name, String pathPrefix, String upstreamBaseUrl, Set<Capability> capabilities) {
+        this(name, pathPrefix, upstreamBaseUrl, capabilities, Map.of());
+    }
+
+    // upstreamHeaders carry internal tokens: never print their values
+    @Override
+    public String toString() {
+        return "ProviderModule[name=" + name + ", pathPrefix=" + pathPrefix + ", upstreamBaseUrl=" + upstreamBaseUrl
+                + ", capabilities=" + capabilities + ", upstreamHeaders=" + upstreamHeaders.keySet() + "]";
     }
 
     public boolean matches(String path) {

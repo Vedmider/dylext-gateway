@@ -47,10 +47,21 @@ gateway:
   providers:
     dylext-url: http://localhost:18090    # Dylext /mcp (dynamic code structure + git)
     sestacon-url: http://localhost:18080  # Sestacon /api/* (static doc ingest + retrieval)
+    dylext-token: ${DYLEXT_INTERNAL_TOKEN:}     # sent as X-Dylext-Token; = dylext.mcp.http.token (S5.32)
+    sestacon-token: ${SESTACON_INTERNAL_TOKEN:} # sent as X-Sestacon-Token; = sestacon app.security.internal-token
   auth:
-    mode: loopback              # loopback (default: non-loopback needs X-Gateway-Token) | api-key (remote, S4.9)
-    loopback-bypass: false      # api-key mode: let loopback callers in without a key
+    mode: loopback              # loopback (default: non-loopback needs X-Gateway-Token) | api-key (S4.9) | oidc (S5.32)
+    loopback-bypass: false      # api-key/oidc mode: let loopback callers in without a credential
+    api-keys-file: ""           # JSON array of api-keys entries, re-read on change: remove an entry to revoke it
     # api-keys:                 # api-key mode: roles come from the key; X-Roles from the client is replaced
     #   - id: ci                # logged as principal=ci (the key itself is never logged or forwarded)
     #     sha256: <printf %s "$KEY" | sha256sum>
     #     roles: [eng, indexer]
+    #     expires-at: 2027-01-01T00:00:00Z   # optional ISO-8601 instant
+    #     rate-per-minute: 120               # optional per-key limit, 429 + Retry-After beyond it
+    # oidc:                     # oidc mode: Authorization: Bearer <JWT> (RS256/ES256 via JWKS)
+    #   issuer: https://idp.example.com/realms/eng
+    #   audience: dylext-gateway
+    #   jwks-uri: https://idp.example.com/realms/eng/protocol/openid-connect/certs
+    #   roles-claim: roles      # list or space/comma string
+    #   principal-claim: sub

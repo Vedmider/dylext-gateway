@@ -22,6 +22,12 @@
     </properties>
 
     <dependencies>
+        <!-- OIDC/JWT validation (dylext S5.32 UC-G32.4); pinned -->
+        <dependency>
+            <groupId>com.nimbusds</groupId>
+            <artifactId>nimbus-jose-jwt</artifactId>
+            <version>9.40</version>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>

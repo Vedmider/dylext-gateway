@@ -5,6 +5,8 @@ import io.github.vedmider.gateway.application.McpAggregator;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.UUID;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -23,6 +25,8 @@ public class McpAggregatorController {
 
     private static final Logger ACCESS = LoggerFactory.getLogger("gateway.access");
 
+    private static final ObjectMapper JSON = new ObjectMapper();
+
     private final McpAggregator aggregator;
 
     public McpAggregatorController(McpAggregator aggregator) {
@@ -40,6 +44,7 @@ public class McpAggregatorController {
         MDC.put("requestId", requestId);
         servletResponse.setHeader("X-Trace-Id", traceId);
         servletResponse.setHeader("X-Request-Id", requestId);
+        request.setAttribute(ApiKeyAuthFilter.TOOL, toolOf(body));
         long start = System.nanoTime();
         int status = 500;
         try {
@@ -54,6 +59,24 @@ public class McpAggregatorController {
                     request.getRemoteAddr(), MDC.get("principal") == null ? "-" : MDC.get("principal"));
             MDC.remove("traceId");
             MDC.remove("requestId");
+        }
+    }
+
+    /** {@code tools/call} -> the tool name, any other request -> its JSON-RPC method, a batch -> "batch". */
+    static String toolOf(String body) {
+        if (body == null || body.isBlank()) {
+            return "-";
+        }
+        try {
+            JsonNode n = JSON.readTree(body);
+            if (n.isArray()) {
+                return "batch";
+            }
+            String method = n.path("method").asText("-");
+            String tool = n.path("params").path("name").asText("");
+            return "tools/call".equals(method) && !tool.isBlank() ? tool : method;
+        } catch (Exception e) {
+            return "unparsable";
         }
     }
 }

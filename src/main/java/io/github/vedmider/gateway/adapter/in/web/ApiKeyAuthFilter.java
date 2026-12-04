@@ -2,6 +2,7 @@ package io.github.vedmider.gateway.adapter.in.web;
 
 import io.github.vedmider.gateway.application.AuthProperties;
 import io.github.vedmider.gateway.application.Authenticator;
+import io.github.vedmider.gateway.application.TokenBucket;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -13,8 +14,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
@@ -27,10 +32,14 @@ import org.springframework.web.filter.OncePerRequestFilter;
 public class ApiKeyAuthFilter extends OncePerRequestFilter {
 
     public static final String PRINCIPAL = "gateway.principal";
+    /** Request attribute: the MCP tool (or JSON-RPC method) of a /mcp call, set by the controller for the audit. */
+    public static final String TOOL = "gateway.tool";
     private static final Set<String> SECRET = Set.of("authorization", "x-api-key");
+    private static final Logger audit = LoggerFactory.getLogger("gateway.audit");
 
     private final AuthProperties props;
     private final Authenticator authenticator;
+    private final Map<String, TokenBucket> keyBuckets = new ConcurrentHashMap<>();
 
     public ApiKeyAuthFilter(AuthProperties props, Authenticator authenticator) {
         this.props = props;
@@ -42,25 +51,56 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         String path = request.getRequestURI();
         boolean guarded = path.equals("/mcp") || path.startsWith("/mcp/") || path.startsWith("/api/");
-        if (!props.apiKeyMode() || !guarded || props.isLoopbackBypass() && isLoopback(request.getRemoteAddr())) {
+        if (!guarded) {
             chain.doFilter(request, response);
             return;
         }
-        Optional<Authenticator.Principal> who = authenticator.authenticate(credential(request));
-        if (who.isEmpty()) {
-            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
-            response.setHeader("WWW-Authenticate", "Bearer realm=\"dylext-gateway\"");
-            response.setContentType("application/json");
-            response.getWriter().write("{\"error\":\"unauthorized\"}");
-            return;
-        }
-        request.setAttribute(PRINCIPAL, who.get());
-        MDC.put("principal", who.get().id());
+        String principal = "-";
         try {
-            chain.doFilter(new Authenticated(request, String.join(",", who.get().roles())), response);
+            if (!props.authenticates() || props.isLoopbackBypass() && isLoopback(request.getRemoteAddr())) {
+                chain.doFilter(request, response);
+                return;
+            }
+            Optional<Authenticator.Principal> who = authenticator.authenticate(credential(request));
+            if (who.isEmpty()) {
+                response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                response.setHeader("WWW-Authenticate", "Bearer realm=\"dylext-gateway\"");
+                response.setContentType("application/json");
+                response.getWriter().write("{\"error\":\"unauthorized\"}");
+                return;
+            }
+            principal = who.get().id();
+            if (!withinKeyRate(who.get(), response)) {
+                return;
+            }
+            request.setAttribute(PRINCIPAL, who.get());
+            MDC.put("principal", principal);
+            try {
+                chain.doFilter(new Authenticated(request, String.join(",", who.get().roles())), response);
+            } finally {
+                MDC.remove("principal");
+            }
         } finally {
-            MDC.remove("principal");
+            Object tool = request.getAttribute(TOOL);
+            audit.info("principal={} method={} path={} tool={} status={} client={}", principal, request.getMethod(),
+                    path, tool == null ? "-" : tool, response.getStatus(), request.getRemoteAddr());
         }
+    }
+
+    private boolean withinKeyRate(Authenticator.Principal who, HttpServletResponse response) throws IOException {
+        if (who.ratePerMinute() <= 0) {
+            return true;
+        }
+        TokenBucket bucket = keyBuckets.computeIfAbsent(who.id(),
+                id -> new TokenBucket(who.ratePerMinute(), who.ratePerMinute() / 60.0, System::currentTimeMillis));
+        if (bucket.tryConsume()) {
+            return true;
+        }
+        response.setStatus(429);
+        response.setHeader("Retry-After", Long.toString(Math.max(1, (bucket.millisUntilNextToken() + 999) / 1000)));
+        response.setContentType("application/json");
+        response.getWriter().write("{\"error\":\"rate limit of this API key exceeded\"}");
+        return false;
     }
 
     private static String credential(HttpServletRequest r) {

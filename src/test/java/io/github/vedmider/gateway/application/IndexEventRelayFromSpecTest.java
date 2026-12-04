@@ -23,19 +23,25 @@ class IndexEventRelayFromSpecTest {
     private final AtomicReference<String> mcpBody = new AtomicReference<>();
     private final List<Long> posted = new CopyOnWriteArrayList<>();
     private final List<String> postedRoles = new CopyOnWriteArrayList<>();
+    private final List<String> tokens = new CopyOnWriteArrayList<>();
 
     @BeforeEach
     void start() throws Exception {
         stub = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        stub.createContext("/api/events/watermark", ex -> respond(ex, 200, "{\"lastSeq\":5,\"repos\":{}}"));
+        stub.createContext("/api/events/watermark", ex -> {
+            tokens.add("watermark:" + ex.getRequestHeaders().getFirst("X-Sestacon-Token"));
+            respond(ex, 200, "{\"lastSeq\":5,\"repos\":{}}");
+        });
         stub.createContext("/api/events", ex -> {
             JsonNode e = json.readTree(ex.getRequestBody().readAllBytes());
             posted.add(e.path("seq").asLong());
             postedRoles.add(ex.getRequestHeaders().getFirst("X-Roles"));
+            tokens.add("event:" + ex.getRequestHeaders().getFirst("X-Sestacon-Token"));
             respond(ex, e.path("seq").asLong() == 7 ? 500 : 200, "{\"status\":\"processed\"}");
         });
         stub.createContext("/mcp", ex -> {
             mcpBody.set(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            tokens.add("mcp:" + ex.getRequestHeaders().getFirst("X-Dylext-Token"));
             respond(ex, 200, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"json\":"
                     + "{\"events\":[{\"seq\":6,\"eventId\":\"a\"},{\"seq\":7,\"eventId\":\"b\"},{\"seq\":8,\"eventId\":\"c\"}],"
                     + "\"next\":8}}]}}");
@@ -56,6 +62,12 @@ class IndexEventRelayFromSpecTest {
         ex.sendResponseHeaders(status, bytes.length);
         ex.getResponseBody().write(bytes);
         ex.close();
+    }
+
+    @Test
+    void theRelayAuthenticatesEveryCallWithTheProvidersInternalTokens() {
+        new IndexEventRelay(new RouteRegistry(base, base, "dtok", "stok"), "indexer", "dylext").relayOnce();
+        assertThat(tokens).containsExactly("watermark:stok", "mcp:dtok", "event:stok", "event:stok");
     }
 
     @Test

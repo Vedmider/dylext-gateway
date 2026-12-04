@@ -106,6 +106,20 @@ class GatewayProxyTest {
     }
 
     @Test
+    void theProvidersInternalTokenIsAddedAndAClientSuppliedOneIsReplaced() throws Exception {
+        RouteRegistry routes = new RouteRegistry("http://127.0.0.1:1", url(), "dtok", "stok");
+        GatewayProxy p = new GatewayProxy(routes, new SimpleMeterRegistry(), new CircuitBreakerRegistry(5, 10),
+                new RateLimiterRegistry(0, 0), new BulkheadRegistry(0, 0),
+                false, 2, 60, 0, 1, 1, 2000, true, "GET,HEAD,OPTIONS");
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/echo");
+        req.addHeader("X-Sestacon-Token", "forged");
+        run(p, req);
+        assertThat(seenHeaders.get("X-sestacon-token")).containsExactly("stok");
+        assertThat(seenHeaders).as("dylext's token never goes to sestacon").doesNotContainKey("X-dylext-token");
+        assertThat(routes.match("/api/x").orElseThrow().toString()).doesNotContain("stok");
+    }
+
+    @Test
     void theAuthenticatedPrincipalIsForwardedAndAClientSuppliedOneIsDropped() throws Exception {
         MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/echo");
         req.addHeader("X-Dylext-Principal", "mallory");

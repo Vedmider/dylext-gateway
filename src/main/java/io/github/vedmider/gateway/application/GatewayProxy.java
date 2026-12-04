@@ -175,7 +175,7 @@ public class GatewayProxy {
         int attempts = replayable ? retryMaxAttempts : 1;
 
         for (int attempt = 1; attempt <= attempts; attempt++) {
-            HttpRequest outbound = buildRequest(target, request, requestId, traceId);
+            HttpRequest outbound = buildRequest(module, target, request, requestId, traceId);
             HttpResponse<InputStream> upstream;
             try {
                 upstream = http.send(outbound, HttpResponse.BodyHandlers.ofInputStream());
@@ -212,11 +212,13 @@ public class GatewayProxy {
         return HttpServletResponse.SC_BAD_GATEWAY;
     }
 
-    private HttpRequest buildRequest(URI target, HttpServletRequest request, String requestId, String traceId) {
+    private HttpRequest buildRequest(ProviderModule module, URI target, HttpServletRequest request, String requestId,
+                                     String traceId) {
         HttpRequest.Builder out = HttpRequest.newBuilder(target).timeout(upstreamTimeout)
                 .method(request.getMethod(), bodyPublisher(request));
-        copyRequestHeaders(request, out);
+        copyRequestHeaders(request, out, module.upstreamHeaders().keySet());
         addForwardingHeaders(request, out, requestId, traceId);
+        module.upstreamHeaders().forEach(out::header);
         return out.build();
     }
 
@@ -257,12 +259,13 @@ public class GatewayProxy {
         return retryJitter ? (long) (rand01 * exp) : exp;
     }
 
-    private static void copyRequestHeaders(HttpServletRequest request, HttpRequest.Builder out) {
+    private static void copyRequestHeaders(HttpServletRequest request, HttpRequest.Builder out, Set<String> replaced) {
         Enumeration<String> names = request.getHeaderNames();
         while (names.hasMoreElements()) {
             String name = names.nextElement();
             String lower = name.toLowerCase();
-            if (SKIP_HEADERS.contains(lower) || MANAGED_HEADERS.contains(lower)) {
+            if (SKIP_HEADERS.contains(lower) || MANAGED_HEADERS.contains(lower)
+                    || replaced.stream().anyMatch(name::equalsIgnoreCase)) {
                 continue;
             }
             Enumeration<String> values = request.getHeaders(name);

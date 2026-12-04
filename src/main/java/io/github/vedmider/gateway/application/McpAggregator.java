@@ -1,12 +1,14 @@
 package io.github.vedmider.gateway.application;
 
 import java.net.URLDecoder;
+import java.util.regex.Pattern;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.vedmider.gateway.domain.model.ProviderModule;
 import org.slf4j.Logger;
+import org.slf4j.MDC;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -45,6 +47,7 @@ public class McpAggregator {
     private final HttpClient http;
     private final String dylextMcpUrl;
     private final String sestaconBaseUrl;
+    private final List<ProviderModule> modules;
     private final Duration timeout;
     private final CircuitBreakerRegistry breakers;
     private final RateLimiterRegistry rateLimiters;
@@ -55,6 +58,7 @@ public class McpAggregator {
                          @Value("${gateway.upstream-timeout-seconds:60}") long timeoutSeconds) {
         this.dylextMcpUrl = upstream(routes, "dylext") + "/mcp";
         this.sestaconBaseUrl = upstream(routes, "sestacon");
+        this.modules = routes.modules();
         this.breakers = breakers;
         this.rateLimiters = rateLimiters;
         this.bulkheads = bulkheads;
@@ -110,7 +114,8 @@ public class McpAggregator {
         } catch (IllegalArgumentException bad) {
             return error(id, -32602, bad.getMessage());
         } catch (Exception e) {
-            return error(id, -32603, e.getClass().getSimpleName() + ": " + e.getMessage());
+            log.warn("event=tool_internal_error method={} error={}", method, e.toString());
+            return error(id, -32603, "internal gateway error (requestId=" + MDC.get("requestId") + ")");
         }
     }
 
@@ -353,12 +358,12 @@ public class McpAggregator {
             throw new UpstreamUnavailable("sestacon HTTP " + r.statusCode());
         }
         if (r.statusCode() >= 400) {
-            String detail = r.body() == null ? "" : r.body();
+            String detail = "";
             try {
-                JsonNode e = json.readTree(detail);
-                detail = e.path("detail").asText(e.path("message").asText(detail));
+                JsonNode e = json.readTree(r.body() == null ? "" : r.body());
+                detail = e.path("detail").asText(e.path("message").asText(""));
             } catch (Exception ignored) {
-                // not JSON: keep the raw body
+                // not JSON: an upstream error page or stack trace is never echoed (UC-G32.10)
             }
             throw new ToolFailure(r.statusCode() == 404 ? "INVALID_SCOPE" : "INVALID_REQUEST",
                     name + " -> HTTP " + r.statusCode() + ": " + detail,
@@ -656,21 +661,23 @@ public class McpAggregator {
     private HttpResponse<String> rawSend(String method, String url, String body, String roles,
                                          java.time.Duration requestTimeout) throws Exception {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url)).timeout(requestTimeout);
-        String traceId = org.slf4j.MDC.get("traceId");
+        String traceId = MDC.get("traceId");
         if (traceId != null) {
             b.header("X-Trace-Id", traceId);
         }
-        String requestId = org.slf4j.MDC.get("requestId");
+        String requestId = MDC.get("requestId");
         if (requestId != null) {
             b.header("X-Request-Id", requestId);
         }
-        String principal = org.slf4j.MDC.get("principal");
+        String principal = MDC.get("principal");
         if (principal != null && !principal.isBlank() && url.contains("/mcp")) {
             b.header(GatewayProxy.PRINCIPAL, principal);
         }
         if (roles != null && !roles.isBlank()) {
             b.header("X-Roles", roles);
         }
+        modules.stream().filter(m -> url.startsWith(m.upstreamBaseUrl())).findFirst()
+                .ifPresent(m -> m.upstreamHeaders().forEach(b::header));
         if (body != null) {
             b.header("Content-Type", "application/json");
             b.method(method, HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
@@ -739,7 +746,7 @@ public class McpAggregator {
         r.set("id", id == null ? json.nullNode() : id);
         ObjectNode err = r.putObject("error");
         err.put("code", -32001);
-        err.put("message", f.getMessage());
+        err.put("message", clientSafe(f.getMessage()));
         ObjectNode data = err.putObject("data");
         data.put("code", f.code);
         data.put("recovery", f.recovery);
@@ -752,8 +759,28 @@ public class McpAggregator {
         r.set("id", id == null ? json.nullNode() : id);
         ObjectNode err = r.putObject("error");
         err.put("code", code);
-        err.put("message", message);
+        err.put("message", clientSafe(message));
         return r.toString();
+    }
+
+    private static final Pattern URL = Pattern.compile("\\b[a-zA-Z][a-zA-Z0-9+.-]*://\\S+");
+    private static final Pattern HOST = Pattern.compile("\\b\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d+)?\\b");
+    private static final Pattern ABS_PATH = Pattern.compile("(?<![\\w.:])/(?:[\\w.-]+/)+[\\w.-]*");
+    private static final Pattern FQN = Pattern.compile("\\b(?:[a-z_][\\w$]*\\.){2,}[A-Za-z_][\\w$]*");
+    private static final Pattern EXCEPTION = Pattern.compile("\\b[A-Z]\\w*(?:Exception|Error)\\b:?");
+
+    /** Client-facing error text: first line only, no URLs, hosts, absolute paths, class names (UC-G32.10). */
+    static String clientSafe(String message) {
+        if (message == null || message.isBlank()) {
+            return "error";
+        }
+        String s = message.split("\\R", 2)[0];
+        s = URL.matcher(s).replaceAll("<upstream>");
+        s = HOST.matcher(s).replaceAll("<host>");
+        s = ABS_PATH.matcher(s).replaceAll("<path>");
+        s = FQN.matcher(s).replaceAll("<internal>");
+        s = EXCEPTION.matcher(s).replaceAll("").strip();
+        return s.length() > 300 ? s.substring(0, 300) + "..." : s.isEmpty() ? "error" : s;
     }
 
     /** Dylext contract v2 {@code repo://<repo>/<path>#<symbolPath>} (percent-encoded) -> {@code repo:path:symbolPath}. */
