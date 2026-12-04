@@ -23,23 +23,33 @@ Prerequisites: Java 21, Maven, Docker (for Sestacon), git. The three repos side 
 git clone https://github.com/Vedmider/dylext && git clone https://github.com/Vedmider/sestacon \
   && git clone https://github.com/Vedmider/dylext-gateway
 ```
-Start them, each in its own terminal (or with `&`):
+Start them from the folder that holds the three repos. Dylext and the gateway keep running, so give each its own
+terminal:
 ```bash
-# Dylext on :18090 (SQLite file store, no Docker needed)
+# terminal 1 - Sestacon on :18080 (Docker; downloads its embedding model on first run, then returns)
+(cd sestacon && bash scripts/dev-local.sh up)
+
+# terminal 2 - Dylext on :18090 (SQLite file store, no database container needed)
 cd dylext && mvn -B -q -DskipTests package
 java -Dserver.port=18090 -Ddylext.embedder.url=http://localhost:18080 -jar target/dylext-1.0.0.jar \
   --spring.profiles.active=sqlite --dylext.sqlite.path=$HOME/.dylext/dylext.db
 
-# Sestacon on :18080 (Docker; downloads its embedding model on first run)
-cd sestacon && bash scripts/dev-local.sh up
-
-# Gateway on :18070
+# terminal 3 - gateway on :18070
 cd dylext-gateway && mvn -B -q -DskipTests package && java -jar target/dylext-gateway-1.0.0.jar
 ```
 Check: `curl -s localhost:18070/actuator/health` shows `UP` with `dylext` and `sestacon` reachable.
 Sestacon is optional: without it code tools work, knowledge tools report `knowledge_unavailable` and semantic
-search falls back to name search. Python, Go and TypeScript need the parser sidecars (see `dylext/README.md`);
-Java works out of the box.
+search falls back to name search. Java works out of the box. Python, Go and TypeScript need parser sidecars
+(Docker), started before Dylext:
+```bash
+cd dylext
+docker build -t dylext-python-parser parsers/python && docker run -d -p 9091:9091 dylext-python-parser
+docker build -t dylext-go-parser parsers/go && docker run -d -p 9092:9092 dylext-go-parser
+docker build -t dylext-ts-parser parsers/ts && docker run -d -p 9093:9093 dylext-ts-parser
+```
+Then add `-Ddylext.parsers.python=http://localhost:9091 -Ddylext.parsers.go=http://localhost:9092
+-Ddylext.parsers.typescript=http://localhost:9093` to the Dylext `java` command. The `languages` tool shows which
+languages are available.
 
 ## 2. Connect your AI
 - **MCP (preferred).** Add an HTTP MCP server `http://localhost:18070/mcp`:
@@ -62,7 +72,7 @@ Java works out of the box.
 | You want to... | Call |
 |---|---|
 | know what to read before an edit | `prepare_implementation_context {repo, query: "<the task>"}` (targets, callers, tests, linked docs, rules) |
-| know what breaks if you change X | `analyze_impact {repo, symbol: "Type#method", depth: 1-3}` |
+| know what breaks if you change X | `analyze_impact {repo, symbol: "<name>", depth: 1-3}` (or `symbolId`) |
 | understand X | `explain_symbol {repo, symbol}` |
 | see more rows of a result | `get_evidence {analysisId, evidenceIds}` |
 | find code by name or meaning | `search_symbols {repo, query, mode: "lexical" / "semantic" / "hybrid"}` |
@@ -86,7 +96,8 @@ Typical change: `prepare_implementation_context` -> `expand` the spans -> edit -
   `staleness_unverified` = the index may lag a commit you just made; `parser_unreachable` = that language is
   not analysed; `knowledge_unavailable` = docs are down, code answers still hold.
 - `omitted` = more rows exist; fetch them with `get_evidence`.
-- An error has a `recovery` field: do what it says (e.g. an ambiguous name lists the ids to choose from).
+- `symbol` takes a simple name (`OrderService`, `save`). If it is ambiguous, the error lists the candidate ids;
+  pass one of them as `symbolId`. Every error has a `recovery` field: do what it says.
 
 ## 6. If you are unsure
 - Exact tool behaviour and every argument: `docs/TOOLS.md` here, or live `tools/list`.
