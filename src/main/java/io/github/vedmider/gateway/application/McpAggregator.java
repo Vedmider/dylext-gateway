@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * MCP aggregator: terminates MCP (JSON-RPC 2.0) at the gateway's {@code /mcp} and presents the whole
@@ -126,6 +127,7 @@ public class McpAggregator {
         ObjectNode info = r.putObject("serverInfo");
         info.put("name", "dylext-gateway");
         info.put("version", "1.0.0");
+        r.put("instructions", INSTRUCTIONS);
         return r;
     }
 
@@ -144,17 +146,17 @@ public class McpAggregator {
             workflow.sort(java.util.Comparator.comparingInt(t -> WORKFLOW_TOOLS.indexOf(t.path("name").asText())));
             workflow.forEach(McpAggregator::declareKnowledgeArgs);
             workflow.forEach(tools::add);
-            knowledgeTools().forEach(tools::add);
+            knowledgeTools().forEach(t -> tools.add(describe(t)));
             engine.forEach(tools::add);
-            sestaconTools().forEach(tools::add);
+            sestaconTools().forEach(t -> tools.add(describe(t)));
             return result;
         } catch (Exception e) {
             // Degrade gracefully: still advertise knowledge + Sestacon tools if Dylext is momentarily unreachable.
             log.warn("dylext tools/list unavailable, serving knowledge and sestacon tools only: {}", e.toString());
             tools.removeAll();
-            knowledgeTools().forEach(tools::add);
+            knowledgeTools().forEach(t -> tools.add(describe(t)));
         }
-        sestaconTools().forEach(tools::add);
+        sestaconTools().forEach(t -> tools.add(describe(t)));
         return result;
     }
 
@@ -193,7 +195,62 @@ public class McpAggregator {
                 .put("description", "token budget of linkedKnowledge (default 400)");
         props.putObject("includeWorkingDrafts").put("type", "boolean");
         props.putObject("roles").put("type", "array").putObject("items").put("type", "string");
+        describe(tool);
     }
+
+    /** Argument descriptions for the gateway's own tools (dylext S5.38); Dylext describes its own. */
+    private static final Map<String, String> ARG_DOCS = Map.ofEntries(
+            Map.entry("query", "What to look for, in plain language."),
+            Map.entry("question", "The question to answer from Sestacon's documents."),
+            Map.entry("topK", "Maximum number of hits."),
+            Map.entry("maxChars", "Characters of text per hit (default 400, 0 = whole hit)."),
+            Map.entry("sourceSystem", "Only hits from this source system (as given at ingest)."),
+            Map.entry("roles", "Reader roles for document ACLs; ignored behind api-key/oidc auth (the credential's roles apply)."),
+            Map.entry("project", "Project or repo name whose architecture, conventions and decisions to load."),
+            Map.entry("repoId", "Dylext repo name the target symbols/paths belong to (scopes symbol links to that repo)."),
+            Map.entry("revision", "Commit the targets were read at (used for staleness of linked sections)."),
+            Map.entry("targetSymbols", "Symbol ids (repo:// or legacy) or simple names you are about to touch."),
+            Map.entry("targetPaths", "Repo-relative paths you are about to touch (path rules match by prefix)."),
+            Map.entry("taskIntent", "The task in plain language; adds intent hits after the linked sections."),
+            Map.entry("tokenBudget", "Token ceiling for returned sections; the rest is counted in omittedCount."),
+            Map.entry("includeWorkingDrafts", "Also return working drafts (default false: approved documents only)."),
+            Map.entry("documentId", "Knowledge document id (e.g. adr-012-retries.md)."),
+            Map.entry("content", "Markdown content of the document."),
+            Map.entry("docType", "Kind of document, e.g. adr, runbook, design-note, convention."),
+            Map.entry("supersedes", "Id of the approved document this draft would replace once promoted."),
+            Map.entry("symbols", "Symbol ids or names this document is about (links it to code)."),
+            Map.entry("paths", "Repo paths this document is about (links it to code by prefix)."),
+            Map.entry("aclTags", "Roles allowed to read the document (empty = everyone)."),
+            Map.entry("to", "Target lifecycle state: approved (default) or historical."),
+            Map.entry("chunks", "Pre-chunked documents in Sestacon's chunk contract: [{documentId, text, metadata}]."),
+            Map.entry("knowledge", "Attach linked Sestacon knowledge (default true)."),
+            Map.entry("knowledgeBudget", "Token budget of linkedKnowledge (default 400)."));
+
+    private static <T extends JsonNode> T describe(T tool) {
+        if (tool.path("inputSchema").path("properties") instanceof ObjectNode props) {
+            props.fields().forEachRemaining(p -> {
+                if (p.getValue() instanceof ObjectNode arg && !arg.hasNonNull("description")) {
+                    arg.put("description", ARG_DOCS.getOrDefault(p.getKey(), p.getKey()));
+                }
+            });
+        }
+        return tool;
+    }
+
+    /** Sent on initialize so any MCP client knows what the gateway is and how to route (dylext S5.38). */
+    static final String INSTRUCTIONS = """
+            One endpoint for two context providers. Dylext: exact code structure, call graph, impact, review and live
+            git state of indexed repos. Sestacon: project knowledge (ADRs, runbooks, conventions) linked to code.
+            Start: list_repos; index {repo, root} once for a new repo. Project overview: get_project_context.
+            Before an edit: prepare_implementation_context {repo, query} (includes linkedKnowledge and rules).
+            What breaks: analyze_impact {repo, symbol}. What is X: explain_symbol. More rows: get_evidence.
+            Find code: search_symbols (lexical|semantic|hybrid), outline, get_digest then expand.
+            Any file: find_files, read_file, search_text. After editing: review_change {repo}; a PR:
+            review_pull_request {repo, baseRef}. Why/conventions: search_knowledge {query}; docs for the code you
+            touch: resolve_context {repoId, targetSymbols, targetPaths}; whole doc: get_document. Record decisions:
+            save_working_document -> promote_document. Ground citations: verify_symbols, verify_claims.
+            Act on status and limitations[]; ids are repo:// URIs, pass them back verbatim. Prefer these tools over
+            grep and whole-file reads for anything about structure, callers, tests, history or docs.""";
 
     static final List<String> KNOWLEDGE_WRAPPED = List.of("prepare_implementation_context", "explain_symbol");
     private static final int DEFAULT_KNOWLEDGE_BUDGET = 400;
