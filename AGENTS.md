@@ -28,9 +28,8 @@ git clone https://github.com/Vedmider/dylext
 git clone https://github.com/Vedmider/sestacon
 git clone https://github.com/Vedmider/dylext-gateway
 ```
-Start everything with the scripts in `dylext` (each builds what it needs on first run and returns when ready):
+Start everything with the scripts in this repo (each builds what it needs on first run and returns when ready):
 ```bash
-cd dylext
 bash agents/tester/sestacon.sh up    # Sestacon  :18080  project knowledge (first run downloads a model)
 bash agents/tester/parsers.sh up     # optional: Python, Go, TypeScript parsers (Java needs none)
 bash agents/tester/dylext.sh up      # Dylext    :18090  code context (+ its Postgres container)
@@ -40,6 +39,11 @@ Check: `bash agents/tester/gateway.sh status` shows `UP` with `dylext` and `sest
 Stop: the same scripts with `down` (`dylext.sh down` also removes its database; `down --keep-db` keeps it).
 Sestacon is optional: without it code tools work, knowledge tools report `knowledge_unavailable` and semantic
 search falls back to name search. The `languages` tool shows which languages can be analysed.
+
+Install the agent (optional): `bash agents/install-agent.sh` adds the full-stack `dylext-sestacon-pro` /
+`dylext-sestacon-tester` agents + the `dylext-app-first` skill (both providers through the gateway;
+`--no-hook` disables the app-first guard). The scoped single-provider agents live in their own repos:
+`../dylext` installs a Dylext-only `dylext` agent, `../sestacon` installs a Sestacon-only `sestacon` agent.
 
 ## 2. Connect your AI
 - **MCP (preferred).** Add an HTTP MCP server `http://localhost:18070/mcp`:
@@ -92,7 +96,7 @@ Typical change: `prepare_implementation_context` -> `expand` the spans -> edit -
 ## 6. If you are unsure
 - Exact tool behaviour and every argument: `docs/TOOLS.md` here, or live `tools/list`.
 - Security, API keys, remote setup: `docs/SECURITY-HARDENING.md`.
-- Code engine details, languages, parsers: `../dylext/README.md`, `../dylext/docs/AI-USAGE.md`.
+- Code engine details, languages, parsers: `../dylext/README.md`, `docs/AI-USAGE.md`.
 - Knowledge store API and configuration: `../sestacon/docs/user-guide/`.
 
 ## 7. Rules for the AI

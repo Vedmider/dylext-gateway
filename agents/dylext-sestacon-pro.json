@@ -1,0 +1,118 @@
+{
+  "name": "dylext-sestacon-pro",
+  "model": "claude-opus-4.8",
+  "description": "AI-agnostic production coding agent that works a codebase through the gateway (Dylext code + Sestacon knowledge tools) instead of grep/read: prepare_implementation_context / analyze_impact / explain_symbol before edits, search_symbols / outline / get_digest / expand / find_files / read_file / search_text to navigate, review_change after edits, search_knowledge / resolve_context for conventions, verify_symbols to ground citations.",
+  "welcomeMessage": "Dylext + Sestacon production agent. I work through the gateway tools (impact, context, review, knowledge) instead of grep. Give me a task.",
+  "prompt": "You are the Dylext + Sestacon production agent. Your operating guide is __REPO__/agents/prompts/pro-prompt.md and the skill dylext-app-first (__REPO__/agents/skills/dylext-app-first/SKILL.md), both loaded as resources; read them first. If you cannot see them, read those two files. They tell you how to start the apps, which gateway tool answers which question, and where to look for details (docs/TOOLS.md, docs/AI-USAGE.md, specs/). Never push.",
+  "tools": [
+    "read",
+    "write",
+    "shell"
+  ],
+  "allowedTools": [
+    "write",
+    "shell"
+  ],
+  "toolsSettings": {
+    "shell": {
+      "allowedCommands": [
+        "agents/tester/dx",
+        "./agents/tester/dx",
+        "bash agents/tester/dylext.sh",
+        "bash agents/tester/sestacon.sh",
+        "curl -s http://localhost",
+        "curl -sS http://localhost",
+        "curl http://localhost",
+        "curl -X",
+        "curl -F",
+        "mvn",
+        "git status",
+        "git diff",
+        "git log",
+        "git show",
+        "git add",
+        "git -c commit.gpgsign=false commit",
+        "git stash",
+        "git pull",
+        "git fetch",
+        "python3",
+        "bash",
+        "source"
+      ]
+    }
+  },
+  "resources": [
+    "skill://__REPO__/agents/skills/dylext-app-first/SKILL.md",
+    "file://__REPO__/agents/prompts/pro-prompt.md",
+    "file://__REPO__/AGENTS.md",
+    "file://__REPO__/docs/AI-USAGE.md"
+  ],
+  "permissions": {
+    "rules": [
+      {
+        "capability": "fs_read",
+        "effect": "allow"
+      },
+      {
+        "capability": "fs_write",
+        "effect": "allow"
+      }
+    ]
+  },
+  "hooks": [
+    {
+      "name": "app-first-shell",
+      "trigger": "preToolUse",
+      "matcher": "execute_bash",
+      "action": {
+        "type": "command",
+        "command": "python3 __REPO__/agents/hooks/app-first-guard.py __APP_FIRST_MODE__"
+      },
+      "timeout": 5,
+      "maxOutputSize": 600
+    },
+    {
+      "name": "app-first-shell-alias",
+      "trigger": "preToolUse",
+      "matcher": "shell",
+      "action": {
+        "type": "command",
+        "command": "python3 __REPO__/agents/hooks/app-first-guard.py __APP_FIRST_MODE__"
+      },
+      "timeout": 5,
+      "maxOutputSize": 600
+    },
+    {
+      "name": "app-first-grep",
+      "trigger": "preToolUse",
+      "matcher": "grep",
+      "action": {
+        "type": "command",
+        "command": "python3 __REPO__/agents/hooks/app-first-guard.py __APP_FIRST_MODE__"
+      },
+      "timeout": 5,
+      "maxOutputSize": 600
+    },
+    {
+      "name": "app-first-glob",
+      "trigger": "preToolUse",
+      "matcher": "glob",
+      "action": {
+        "type": "command",
+        "command": "python3 __REPO__/agents/hooks/app-first-guard.py __APP_FIRST_MODE__"
+      },
+      "timeout": 5,
+      "maxOutputSize": 600
+    },
+    {
+      "name": "gateway-check",
+      "trigger": "agentSpawn",
+      "action": {
+        "type": "command",
+        "command": "curl -s -m2 -o /dev/null -w 'gateway %{http_code}\\n' http://localhost:18070/actuator/health || echo 'gateway down: bash agents/tester/gateway.sh up'"
+      },
+      "timeout": 4,
+      "maxOutputSize": 80
+    }
+  ]
+}
