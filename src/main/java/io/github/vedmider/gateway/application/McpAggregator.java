@@ -112,6 +112,9 @@ public class McpAggregator {
             return toolError(id, failure);
         } catch (UpstreamUnavailable unavailable) {
             return error(id, -32603, unavailable.getMessage());
+        } catch (java.net.http.HttpTimeoutException slow) {
+            return error(id, -32603, "the provider did not answer within " + timeout.toSeconds() + " s; long calls "
+                    + "(a first index) keep running there - retry later, or raise gateway.upstream-timeout-seconds");
         } catch (IllegalArgumentException bad) {
             return error(id, -32602, bad.getMessage());
         } catch (Exception e) {

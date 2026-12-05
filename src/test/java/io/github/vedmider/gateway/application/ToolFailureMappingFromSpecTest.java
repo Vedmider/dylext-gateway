@@ -75,6 +75,31 @@ class ToolFailureMappingFromSpecTest {
     }
 
     @Test
+    void aSlowUpstreamIsReportedAsATimeoutNotAnInternalError() throws Exception {
+        HttpServer slow = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        slow.createContext("/mcp", ex -> {
+            try {
+                Thread.sleep(3000);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            respond(ex, 200, "{}");
+        });
+        slow.start();
+        try {
+            String url = "http://127.0.0.1:" + slow.getAddress().getPort();
+            McpAggregator oneSecond = new McpAggregator(new RouteRegistry(url, base), new CircuitBreakerRegistry(50, 10_000),
+                    new RateLimiterRegistry(0, 0), new BulkheadRegistry(0, 0), 1);
+            String r = call(oneSecond, "index", "{\"repo\":\"r\",\"root\":\"/x\"}");
+            assertThat(r).contains("did not answer within 1 s").contains("gateway.upstream-timeout-seconds")
+                    .doesNotContain("internal gateway error");
+            assertNoInternals(r);
+        } finally {
+            slow.stop(0);
+        }
+    }
+
+    @Test
     void anUnexpectedExceptionIsReportedWithoutItsMessage() {
         String r = McpAggregator.clientSafe("NullPointerException: Cannot invoke \"String.length()\" because "
                 + "\"io.github.vedmider.gateway.X.y\" is null at /home/u/app.jar");
