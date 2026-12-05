@@ -13,6 +13,10 @@ calls what. These three apps answer those questions directly, with evidence:
   code they describe; drafts become approved documents.
 - **Gateway** (this repo) - one MCP endpoint, `http://localhost:18070/mcp`, with all tools of both.
 
+What to expect (measured on 20 real tasks, see `../dylext/docs/EVIDENCE.md`): about 80% fewer tool calls and a
+complete answer in 95% of tasks; about half the tokens of reading whole files, but more tokens than a quick grep
+that reads only small windows - you pay for completeness, not for less text.
+
 Use them when a question needs understanding: what breaks if I change X, what does X do, what do I need to know
 before this edit, is my change safe, why is it built like this. Plain `grep` is fine for one known string in a
 known place.

@@ -129,7 +129,7 @@ public class McpAggregator {
         r.putObject("capabilities").putObject("tools");
         ObjectNode info = r.putObject("serverInfo");
         info.put("name", "dylext-gateway");
-        info.put("version", "1.0.0");
+        info.put("version", "1.0.1");
         r.put("instructions", INSTRUCTIONS);
         return r;
     }
